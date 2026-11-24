@@ -1,29 +1,39 @@
 # Factor Race: the Models
 
-This repository presents the models behind a factor-investing study. Several stock-selection models **race each
-other on the S&P 500**, month by month. Every model sees the same **25 stock characteristics** ("features": value,
-quality, momentum, risk and others), gives every stock a score, and a model portfolio of **USD 1,000,000** holds the
-top 20% of the index by that score. An **arena** compares the models with each other, with a simple equal-weight
-baseline, with the classic factor portfolios and with index funds, using a fixed set of statistical tests.
+**Stock-picking models race each other on the S&P 500, month by month.** Each one sees the same 25 stock
+characteristics, scores every stock, and buys the top 20%. An *arena* then checks, with a fixed set of statistical
+tests, whether learning from data beats a simple equal-weight recipe after trading costs.
 
-This README sets out the **financial models**, the **mathematical and machine-learning models** and the
-**statistical models** used: what each one does, its formulas, and why it is part of the study. The formulas match
-the code in this repository.
+> [!NOTE]
+> This is research, not investment advice.
 
-This is research, not investment advice.
+| | |
+|---|---|
+| **Universe** | the S&P 500 members on each date, including companies that later left the index |
+| **Inputs** | 25 features per stock: value, quality, momentum, low risk, payout, growth, size, reversal, liquidity |
+| **Portfolio** | USD 1,000,000 in the top 20% by score, equal weights, bought at the next day's open, 10 bp per trade |
+| **Schedule** | a decision at every month-end from 2016-10-31; no model ever sees the future |
+| **Racers** | `baseline`, `linear`, `forest`, `forest_gb`, `mlp`, `mlp_regime`, `blend` |
+| **Main question** | does `blend` beat the equal-weight `baseline` after costs? |
 
-### Contents
+**How to read this page.** Each model starts with a short *in plain words* summary and a *why it is here* note.
+The formulas are folded away: click any **▸ Formulas** line to open them. Every formula matches the code in this
+repository.
 
-1. [The idea on one page](#1-the-idea-on-one-page)
-2. [Notation](#2-notation)
-3. [The financial models](#3-the-financial-models)
-4. [How every model is trained and tuned](#4-how-every-model-is-trained-and-tuned)
-5. [The models, one by one](#5-the-models-one-by-one)
-6. [The arena: the statistical models](#6-the-arena-the-statistical-models)
-7. [Model parameters](#7-model-parameters)
-8. [Where each model is in the code](#8-where-each-model-is-in-the-code)
-9. [Glossary](#9-glossary)
-10. [References](#10-references)
+## Contents
+
+| | Section | What you will find |
+|--:|---|---|
+| 1 | [The idea on one page](#1-the-idea-on-one-page) | the question, the monthly loop, the racers |
+| 2 | [Notation](#2-notation) | the symbols used in the formulas |
+| 3 | [The financial models](#3-the-financial-models) | data rules, the 25 features, the portfolios, the yardsticks, performance measures |
+| 4 | [How every model is trained and tuned](#4-how-every-model-is-trained-and-tuned) | walk-forward training, time-ordered validation, choosing settings |
+| 5 | [The models, one by one](#5-the-models-one-by-one) | `baseline`, `linear`, `forest`, `forest_gb`, `mlp`, `mlp_regime`, `blend` |
+| 6 | [The arena: the statistical models](#6-the-arena-the-statistical-models) | the tests, market regimes, feature importance, simulations, Sharpe statistics |
+| 7 | [Model parameters](#7-model-parameters) | every setting in two tables |
+| 8 | [Where each model is in the code](#8-where-each-model-is-in-the-code) | file by file |
+| 9 | [Glossary](#9-glossary) | plain definitions of the terms |
+| 10 | [References](#10-references) | the papers behind each choice, with links |
 
 ---
 
@@ -63,9 +73,17 @@ The models ("racers"):
 `forest_gb` and `mlp_regime` are variants: they are compared with their base models (`forest` and `mlp`) as
 exploratory checks and are not members of `blend`.
 
+<p align="right"><a href="#contents">↑ Contents</a></p>
+
 ---
 
 ## 2. Notation
+
+The symbols below are used in the formulas of sections 3 to 6. Skip this section if you are only reading the plain
+words.
+
+<details>
+<summary><b>▸ Symbols</b></summary>
 
 | Symbol | Meaning |
 |---|---|
@@ -82,6 +100,10 @@ exploratory checks and are not members of `blend`.
 | $`d_m = R^A_m - R^B_m`$ | the monthly difference between two strategies |
 | bp | basis point, 0.01% |
 
+</details>
+
+<p align="right"><a href="#contents">↑ Contents</a></p>
+
 ---
 
 ## 3. The financial models
@@ -95,8 +117,8 @@ exploratory checks and are not members of `blend`.
 - **Trading.** Orders are filled at the **adjusted opening price of the next trading day**, never at a price the
   model used to decide. Adjusted prices include dividends, so every portfolio is measured by total return.
 
-**Why it matters.** Most impressive backtests that later fail had a leak: they used a number before it was public,
-or only the companies that survived. These rules close the usual leaks (Brown, Goetzmann, Ibbotson and Ross 1992).
+> **Why it matters.** Most impressive backtests that later fail had a leak: they used a number before it was public,
+> or only the companies that survived. These rules close the usual leaks (Brown, Goetzmann, Ibbotson and Ross 1992).
 
 ### 3.2 The 25 features (the inputs)
 
@@ -132,23 +154,40 @@ twelve-month period that straddles the change).
 | 24 | Share turnover | Liquidity | average daily volume over 63 trading days ÷ shares outstanding | − |
 | 25 | ROIC | Quality | operating income (TTM) × (1 − τ) ÷ (debt + equity − cash) | + |
 
-$`P_{t-k}`$ is the adjusted close $`k`$ month-ends before $`t`$. Beta is the ordinary least-squares slope
+Notes on the table:
+
+- **Dir.** is the **baseline's** convention only (+ = higher is better, − = lower is better). The machine-learning
+  models learn their own directions from the data.
+- **Financial firms** (SIC codes 6000–6411) get no EV ratios, gross margin or ROIC, because those numbers do not mean
+  the same thing for banks and insurers; those features become neutral (0.5) for them.
+- $`P_{t-k}`$ is the adjusted close $`k`$ month-ends before $`t`$.
+
+<details>
+<summary><b>▸ Formulas</b>: the 36-month beta</summary>
+
+Beta is the ordinary least-squares slope
 
 ```math
 \beta_{it} = \frac{\widehat{\operatorname{Cov}}\big(r_i - r_f,\; r_{\mathrm{SPY}} - r_f\big)}{\widehat{\operatorname{Var}}\big(r_{\mathrm{SPY}} - r_f\big)}
 ```
 
-over the last 36 monthly returns, with $`r_f`$ the 13-week Treasury-bill rate (Sharpe 1964). Financial firms (SIC
-codes 6000–6411) get no EV ratios, gross margin or ROIC, because those numbers do not mean the same thing for banks
-and insurers; those features become neutral (0.5) for them.
+over the last 36 monthly returns, with $`r_f`$ the 13-week Treasury-bill rate (Sharpe 1964).
 
-**Why these families.** Each family has a published history of being linked to returns: size (Banz 1981), low risk
-(Black, Jensen and Scholes 1972; Haugen and Baker 1996; Ang, Hodrick, Xing and Zhang 2006; Frazzini and Pedersen
-2014), momentum (Jegadeesh and Titman 1993), short-term reversal (Jegadeesh 1990; Lehmann 1990), value (Basu 1977;
-Fama and French 1992; Lakonishok, Shleifer and Vishny 1994), payout yield (Boudoukh, Michaely, Richardson and Roberts
-2007), quality and profitability (Novy-Marx 2013; Fama and French 2015), growth and investment (Cooper, Gulen and
-Schill 2008; Fama and French 2015) and liquidity (Datar, Naik and Radcliffe 1998). The "Dir." column is the
-**baseline's** convention only; the machine-learning models learn their own directions from the data.
+</details>
+
+> **Why these families.** Each family has a published history of being linked to returns:
+>
+> | Family | Evidence |
+> |---|---|
+> | Size | Banz 1981 |
+> | Low risk | Black, Jensen and Scholes 1972; Haugen and Baker 1996; Ang, Hodrick, Xing and Zhang 2006; Frazzini and Pedersen 2014 |
+> | Momentum | Jegadeesh and Titman 1993 |
+> | Short-term reversal | Jegadeesh 1990; Lehmann 1990 |
+> | Value | Basu 1977; Fama and French 1992; Lakonishok, Shleifer and Vishny 1994 |
+> | Payout yield | Boudoukh, Michaely, Richardson and Roberts 2007 |
+> | Quality and profitability | Novy-Marx 2013; Fama and French 2015 |
+> | Growth and investment | Cooper, Gulen and Schill 2008; Fama and French 2015 |
+> | Liquidity | Datar, Naik and Radcliffe 1998 |
 
 ### 3.3 From raw numbers to model inputs, and the label
 
@@ -168,9 +207,9 @@ r_{i,t+1} = \frac{P^{\mathrm{adj}}_{i,t+1}}{P^{\mathrm{adj}}_{it}} - 1, \qquad
 y_{it} = \frac{\operatorname{rank}_t(r_{i,t+1})}{N_t} - 0.5 \in [-0.5,\ 0.5]
 ```
 
-**Why ranks.** Stock returns have extreme outliers and their overall level moves with the market. Ranks keep only
-what the strategy uses, *which stocks did better than which*, so one extreme month cannot dominate training, and every
-month counts equally. The raw return $`r_{i,t+1}`$ is kept for evaluation.
+> **Why ranks.** Stock returns have extreme outliers and their overall level moves with the market. Ranks keep only
+> what the strategy uses, *which stocks did better than which*, so one extreme month cannot dominate training, and
+> every month counts equally. The raw return $`r_{i,t+1}`$ is kept for evaluation.
 
 ### 3.4 The baseline: the equal-weight composite ("4% start")
 
@@ -192,13 +231,23 @@ payout yield and growth 8% each, size, reversal and liquidity 4% each).
 
 ### 3.5 The model portfolio (the account)
 
-On each decision date the account holds the top of the ranking, in equal amounts:
+- On each decision date the account holds the top 20% of the ranking (at least 20 names, ties broken by ticker), in
+  equal amounts.
+- It trades at the **next day's open** and pays **10 bp** on every dollar traded.
+- A stock with no opening price that day cannot be bought; one that stopped trading is valued at its last close.
+- The month's **turnover** is the dollars traded divided by the account's value (two-sided: replacing everything is
+  200%).
+
+<details>
+<summary><b>▸ Formulas</b>: number of names, trade sizes, trading cost and turnover</summary>
+
+The number of names held is
 
 ```math
 n_t = \min\!\Big(N_t,\ \max\big(20,\ \operatorname{round}(0.2\,N_t)\big)\Big)
 ```
 
-names (ties broken by ticker). The trade happens at the next open. With $`V`$ the account's value at that open and
+With $`V`$ the account's value at the next open and
 $`H_i`$ the dollars currently held in stock $`i`$, the target is $`V^{\mathrm{net}}/n_t`$ in each chosen stock, and
 the trading cost is proportional to the dollars traded:
 
@@ -209,17 +258,21 @@ V^{\mathrm{net}} = V - C, \qquad c = 10 \text{ bp}
 
 Because the cost depends on the trade and the trade on the cost, this is solved by four fixed-point iterations (each
 one shrinks the error by a factor of about $`c`$). The month's **turnover** is
-$`\tau_t = \sum_i \lvert T_i - H_i \rvert / V`$ (two-sided: replacing everything is 200%). A stock with no opening
-price that day cannot be bought; one that stopped trading is valued at its last close.
+$`\tau_t = \sum_i \lvert T_i - H_i \rvert / V`$.
 
-**Why long-only, equal-weight, next-open.** It is the simplest portfolio a real investor could run with no
-short-selling and no optimizer, so differences between models come from their scores, not from portfolio
-construction.
+</details>
+
+> **Why long-only, equal-weight, next-open.** It is the simplest portfolio a real investor could run with no
+> short-selling and no optimizer, so differences between models come from their scores, not from portfolio
+> construction.
 
 ### 3.6 The long-short research portfolio (the academic test)
 
 Next to the account, every model also gets a **research book**: long the top quintile, short the bottom quintile,
-equal weights, entered at the next open after $`t`$ and closed at the next open after the following decision date:
+equal weights, entered at the next open after $`t`$ and closed at the next open after the following decision date.
+
+<details>
+<summary><b>▸ Formulas</b>: the long-short return and its cost</summary>
 
 ```math
 R^{\mathrm{LS}}_{t+1} = \frac{1}{n}\sum_{i \in \mathrm{top}} \Big(\frac{O_{i}^{\,\mathrm{exit}}}{O_{i}^{\,\mathrm{entry}}} - 1\Big)
@@ -230,9 +283,11 @@ R^{\mathrm{LS}}_{t+1} = \frac{1}{n}\sum_{i \in \mathrm{top}} \Big(\frac{O_{i}^{\
 with $`O`$ the adjusted open. The cost is $`c\,\big(\lVert w^{L}_t - w^{L}_{t-1}\rVert_1 + \lVert w^{S}_t - w^{S}_{t-1}\rVert_1\big)`$
 and the net return is gross minus cost.
 
-**Why both.** The quintile spread is the standard academic way to ask "does this score sort future returns?" (Fama
-and French 1992): it removes the market's up and down moves. The account answers the practical question. A model
-can win one and lose the other.
+</details>
+
+> **Why both.** The quintile spread is the standard academic way to ask "does this score sort future returns?" (Fama
+> and French 1992): it removes the market's up and down moves. The account answers the practical question. A model
+> can win one and lose the other.
 
 ### 3.7 Yardsticks
 
@@ -269,14 +324,21 @@ For the account ($`E_d`$ = account value on day $`d`$, $`r_d`$ = daily return, $
 | Months beating SPY | share of months with $`R_m > R^{\mathrm{SPY}}_m`$ | how often it wins |
 | Worst month, 2020 and 2022 returns | from the monthly series | behaviour in the COVID-19 crash and the 2022 bear market |
 
+<details>
+<summary><b>▸ Formulas</b>: the same measures for the research book</summary>
+
 For the research book (monthly net returns $`R_1,\dots,R_M`$): annual return $`\big(\prod_m (1 + R_m)\big)^{12/M} - 1`$,
 volatility $`\sqrt{12}\,\operatorname{sd}(R)`$, Sharpe $`\sqrt{12}\,\bar R / \operatorname{sd}(R)`$ and Sortino
 $`\sqrt{12}\,\bar R / \sqrt{\operatorname{mean}_m \min(R_m, 0)^2}`$ with **no** risk-free rate (a long-short book is
 self-financing), maximum drawdown, and turnover = mean of (traded long + traded short) / 2.
 
 In the Sortino ratio's downside deviation every period counts, the gaining ones as zero, so it is the average squared
-shortfall below the target. Statistics on the Sharpe ratio itself (its uncertainty, a test between two strategies, and
-a correction for having tried several models) are in 6.9.
+shortfall below the target.
+
+</details>
+
+Statistics on the Sharpe ratio itself (its uncertainty, a test between two strategies, and a correction for having
+tried several models) are in [6.9](#69-sharpe-ratio-statistics).
 
 ### 3.9 The Fama-French model: is it new, or known factors in disguise?
 
@@ -294,12 +356,17 @@ explain. A model that only rediscovered value and momentum would show large beta
 t-statistic is the EWC t of 6.2, with at least 12 months required.
 
 A **replication check** also regresses each classic book on the published factor it should track (value on HML,
-size on SMB, momentum on Mom, quality on RMW), with a Newey-West t-statistic (3 lags; Newey and West 1987):
+size on SMB, momentum on Mom, quality on RMW), with a Newey-West t-statistic (3 lags; Newey and West 1987).
+
+<details>
+<summary><b>▸ Formulas</b>: the Newey-West variance</summary>
 
 ```math
 \widehat{\operatorname{Var}}(\hat b) = (X^\top X)^{-1}\Big[\hat\Gamma_0 + \sum_{L=1}^{3}\Big(1 - \frac{L}{4}\Big)\big(\hat\Gamma_L + \hat\Gamma_L^\top\big)\Big](X^\top X)^{-1},
 \qquad \hat\Gamma_L = \sum_t (x_t e_t)(x_{t-L}\,e_{t-L})^\top
 ```
+
+</details>
 
 It passes when the slope is positive with $`t > 2`$; a correlation below 0.3 is flagged. If the study's own value
 sort did not move with HML, something upstream would be wrong. Some gap is expected (S&P 500 members only,
@@ -310,7 +377,10 @@ equal-weight quintiles versus Fama-French's value-weighted 2×3 sorts).
 Price histories are missing for some companies that left the index, which flatters the past. The size of that gap is
 estimated by comparing an equal-weight portfolio rebuilt from the study's own data (`rsp_replica`, rebalanced on the
 first decision and then each March, June, September and December, like the index) with the real equal-weight fund
-RSP, adding back RSP's annual fee $`f`$:
+RSP, adding back RSP's annual fee $`f`$.
+
+<details>
+<summary><b>▸ Formulas</b>: the yearly gap and its tracking error</summary>
 
 ```math
 g = 252 \cdot \operatorname{mean}_d\Big(r^{\mathrm{replica}}_d - \big[(1 + r^{\mathrm{RSP}}_d)(1 + f_d/252) - 1\big]\Big),
@@ -318,6 +388,8 @@ g = 252 \cdot \operatorname{mean}_d\Big(r^{\mathrm{replica}}_d - \big[(1 + r^{\m
 ```
 
 $`g`$ is the yearly gap and TE its tracking error.
+
+</details>
 
 ### 3.11 Trading costs: sensitivity and break-even
 
@@ -331,6 +403,8 @@ where $`\Delta g_m`$ is the model's monthly return at zero cost minus the baseli
 difference in monthly turnover. Since the net advantage is about $`\Delta g - c\,\Delta\tau`$, $`c^{*}`$ is the cost
 per trade at which the model's edge is used up ("n/a" when either average is zero or negative). It is report-only
 (Grundy and Martin 2001; Novy-Marx and Velikov 2016).
+
+<p align="right"><a href="#contents">↑ Contents</a></p>
 
 ---
 
@@ -363,8 +437,8 @@ Three expanding folds, each validated on 12 months, with a one-month gap so that
 period; a fold needs at least 36 training months. With $`L = t-1`$ the last training month, fold $`k = 3, 2, 1`$
 validates on months $`L - 12k + 1, \dots, L - 12(k-1)`$ and trains on months $`\le L - 12k - 1`$.
 
-**Why not ordinary cross-validation.** Shuffled folds would train on 2019 and test on 2018, which leaks the future.
-Time-ordered folds (Gu, Kelly and Xiu 2020) and the gap (López de Prado 2018) imitate how the model is really used.
+> **Why not ordinary cross-validation.** Shuffled folds would train on 2019 and test on 2018, which leaks the future.
+> Time-ordered folds (Gu, Kelly and Xiu 2020) and the gap (López de Prado 2018) imitate how the model is really used.
 
 ### 4.3 The score: monthly rank IC
 
@@ -379,10 +453,10 @@ scores and the realized returns, computed month by month and then averaged:
 
 over the $`M = 36`$ validation months of the three folds (months with fewer than 20 stocks are skipped).
 
-**Why rank IC.** The portfolio only uses the *order* of the scores, and the rank IC measures exactly that order.
-Grinold's "fundamental law" links it to performance: information ratio ≈ IC × √(number of independent bets)
-(Grinold and Kahn 2000). Averaging month by month treats each month as one cross-section, in the
-spirit of Fama and MacBeth (1973).
+> **Why rank IC.** The portfolio only uses the *order* of the scores, and the rank IC measures exactly that order.
+> Grinold's "fundamental law" links it to performance: information ratio ≈ IC × √(number of independent bets)
+> (Grinold and Kahn 2000). Averaging month by month treats each month as one cross-section, in the spirit of Fama
+> and MacBeth (1973).
 
 ### 4.4 Recency weights
 
@@ -409,14 +483,16 @@ re-tune's winner**, so a change of settings reflects the data and not which cand
 - **The other models** use the **one-standard-error rule** (Breiman, Friedman, Olshen and Stone 1984; Hastie,
   Tibshirani and Friedman 2009, §7.10): among candidates within one standard error of the best, take the *simplest*:
 
-```math
-c^{*} = \underset{c\ :\ \overline{\mathrm{IC}}_c\ \ge\ \overline{\mathrm{IC}}_{\mathrm{best}} - \mathrm{SE}_{\mathrm{best}}}{\arg\min}\ \operatorname{complexity}(c)
-```
+  ```math
+  c^{*} = \underset{c\ :\ \overline{\mathrm{IC}}_c\ \ge\ \overline{\mathrm{IC}}_{\mathrm{best}} - \mathrm{SE}_{\mathrm{best}}}{\arg\min}\ \operatorname{complexity}(c)
+  ```
 
   Each model defines "simpler" (section 5). The best validation score among many tries is biased upwards (a winner's
   curse); when two candidates are statistically tied, the simpler one is less likely to be fitting noise.
 - **A model that gives every stock the same score is never chosen.** It would buy stocks in alphabetical order. If
   every candidate does this, the model holds the baseline composite until its next re-tune.
+
+<p align="right"><a href="#contents">↑ Contents</a></p>
 
 ---
 
@@ -431,6 +507,9 @@ No training: the score is $`s^{\mathrm{start}}`$ of 3.4, every month.
 **In plain words.** The score is a weighted sum of the 25 ranks. The model learns the weights from the past, and a
 **penalty** stops them from growing large on noise. Ridge shrinks every weight but keeps all 25; Lasso can set
 weights to exactly zero, so it keeps some features and drops others.
+
+<details>
+<summary><b>▸ Formulas</b>: standardization, the Ridge and Lasso objectives, the solvers</summary>
 
 **Standardization.** Inside each training window the columns are centred and scaled with the recency weights
 $`\omega_i = w_i / \sum_k w_k`$:
@@ -456,17 +535,17 @@ further step costs only $`O(25^2)`$, however many stock-months there are.
 - **Ridge** has a closed form. With the eigendecomposition $`G = V \Lambda V^\top`$, all 20 penalties come from one
   decomposition:
 
-```math
-\hat b^{\mathrm{ridge}}(\alpha) = (G + \alpha I)^{-1} c = V\,(\Lambda + \alpha I)^{-1}\,V^\top c
-```
+  ```math
+  \hat b^{\mathrm{ridge}}(\alpha) = (G + \alpha I)^{-1} c = V\,(\Lambda + \alpha I)^{-1}\,V^\top c
+  ```
 
 - **Lasso** is solved by cyclic coordinate descent with soft-thresholding (Friedman, Hastie and Tibshirani 2010):
 
-```math
-\rho_j = c_j - \sum_{k \neq j} G_{jk}\, b_k, \qquad
-b_j \leftarrow \frac{S(\rho_j,\ \alpha)}{G_{jj}}, \qquad
-S(\rho, \alpha) = \operatorname{sign}(\rho)\,\max\big(\lvert\rho\rvert - \alpha,\ 0\big)
-```
+  ```math
+  \rho_j = c_j - \sum_{k \neq j} G_{jk}\, b_k, \qquad
+  b_j \leftarrow \frac{S(\rho_j,\ \alpha)}{G_{jj}}, \qquad
+  S(\rho, \alpha) = \operatorname{sign}(\rho)\,\max\big(\lvert\rho\rvert - \alpha,\ 0\big)
+  ```
 
   A sweep updates the 25 weights in turn; the path stops when a whole sweep changes no weight by $`10^{-7}`$ or more,
   and each penalty starts from the previous penalty's solution (warm start). The smallest penalty at which every
@@ -475,6 +554,8 @@ S(\rho, \alpha) = \operatorname{sign}(\rho)\,\max\big(\lvert\rho\rvert - \alpha,
 **Back to the score.** Raw weights are $`\beta_j = b_j / \sigma_j`$ and the intercept $`a = \bar y - \sum_j \mu_j \beta_j`$,
 so $`s_i = a + \sum_j \beta_j X_{ij}`$.
 
+</details>
+
 **Tuning.** 2 methods × 2 recency weightings × 20 penalties = **80 candidates**. Ridge penalties are 20 values from
 $`10^{-3}`$ to $`10^{2}`$ (log-spaced). Lasso penalties are fractions of $`\alpha_{\max}`$, from about 0.71 down to
 0.001 (log-spaced); the fraction, not the number, is kept, because $`\alpha_{\max}`$ changes with every window. A
@@ -482,11 +563,11 @@ candidate that kept no feature in some fold is never chosen. Every month the cho
 window. Whichever method is chosen, the other is also fitted at its own best penalty, so the two sets of weights can
 be read side by side.
 
-**Why it is here.** It is the closest machine-learning relative of a classic factor model: learned weights on the
-same factors. Lasso answers "which factors matter?"; Ridge copes with the ten value ratios that move together (Lasso
-tends to keep one of a correlated group and drop the rest, so its choices among them can flip on small differences:
-Zou and Hastie 2005). It captures only straight-line, added-up effects. Its importance measure is $`\lvert b_j \rvert`$
-(standardized weight); a weight is an association in past data, not a cause.
+> **Why it is here.** It is the closest machine-learning relative of a classic factor model: learned weights on the
+> same factors. Lasso answers "which factors matter?"; Ridge copes with the ten value ratios that move together (Lasso
+> tends to keep one of a correlated group and drop the rest, so its choices among them can flip on small differences:
+> Zou and Hastie 2005). It captures only straight-line, added-up effects. Its importance measure is
+> $`\lvert b_j \rvert`$ (standardized weight); a weight is an association in past data, not a cause.
 
 ### 5.3 `forest`: random forest
 
@@ -494,6 +575,9 @@ Zou and Hastie 2005). It captures only straight-line, added-up effects. Its impo
 and gives a stock the average outcome of the past stock-months that answered the same way. One tree is noisy, so the
 forest grows 300 of them on different random samples and averages them. Unlike `linear`, a tree can let one feature
 matter only after another has answered, for example momentum mattering more among profitable firms.
+
+<details>
+<summary><b>▸ Formulas</b>: the tree's split rule and why averaging helps</summary>
 
 **The tree.** Each split $`X_j \le \theta`$ is chosen to reduce the weighted squared error the most:
 
@@ -515,13 +599,22 @@ towards zero (Hastie, Tibshirani and Friedman 2009, eq. 15.1). The forest lowers
 randomness: each tree is grown on a bootstrap sample of half the rows, and each split looks at a random 8 or 12 of
 the 25 features (`max_features` 0.33 or 0.5; Liaw and Wiener 2002).
 
+</details>
+
 **Hyperparameters.** Depth 3, 5 or 8; smallest leaf 100, 300 or 1,000 rows; `max_features` 0.33 or 0.5; equal weights or a
 36-month half-life: 36 combinations. Each re-tune draws 8, adds last year's winner, scores each with 100 trees, and
 applies the one-standard-error rule with "simpler" = shallower, then larger leaves, then fewer features per split,
 then equal weights. The chosen forest is grown with 300 trees. Out-of-bag scores are never used for tuning, because
 they would mix months.
 
-**Interaction maps.** At the first fit after each re-tune, the forest records two-feature **partial dependence**
+**Interaction maps.** After each re-tune the forest also records whether one feature works better when another is
+high (for example momentum among profitable firms), and compares that with the noise floor of a forest grown on
+shuffled labels.
+
+<details>
+<summary><b>▸ Formulas</b>: partial dependence, the difference in differences, the null forest</summary>
+
+At the first fit after each re-tune, the forest records two-feature **partial dependence**
 (Friedman 2001) on a 7 × 7 grid of rank values $`u, v \in \{0.05, 0.20, \dots, 0.95\}`$ over 2,000 sampled training rows:
 
 ```math
@@ -543,15 +636,20 @@ with the same settings on the last 60 months with the labels shuffled within eac
 largest $`\lvert \mathrm{DiD} \rvert`$ a forest of this shape shows when there is nothing to find. The test has
 limited power, so "no sign" is not evidence of "no interaction".
 
-**Why it is here.** Trees capture curves, thresholds and interactions without being told where to look, and the
-forest's averaging keeps them stable in noisy data; Gu, Kelly and Xiu (2020) found tree ensembles among the methods
-that help in US stocks. Its built-in importance (impurity decrease) is in-sample and shown for comparison only.
+</details>
+
+> **Why it is here.** Trees capture curves, thresholds and interactions without being told where to look, and the
+> forest's averaging keeps them stable in noisy data; Gu, Kelly and Xiu (2020) found tree ensembles among the methods
+> that help in US stocks. Its built-in importance (impurity decrease) is in-sample and shown for comparison only.
 
 ### 5.4 `forest_gb`: gradient-boosted trees
 
 **In plain words.** Instead of averaging independent trees, boosting adds small trees **one after another**, each
 fitted to what the trees before it still get wrong, and each scaled down by a learning rate so no single tree
 dominates.
+
+<details>
+<summary><b>▸ Formulas</b>: the boosting update and the split gain</summary>
 
 **The model** (Friedman 2001), for squared error:
 
@@ -571,15 +669,17 @@ of weighted residuals and weights in a node, a split's gain is proportional to
 Each feature is first binned into at most 255 bins, which makes the split search fast (the histogram method of
 LightGBM, Ke et al. 2017). This is the study's version of XGBoost (Chen and Guestrin 2016).
 
+</details>
+
 **Hyperparameters.** Learning rate 0.03 or 0.1; 100 or 300 rounds; 15 or 31 leaves; smallest leaf 100 or 400 rows; L2
 penalty 0 or 1; equal weights or a 36-month half-life: 64 combinations, 8 drawn plus last year's winner.
 "Simpler" = slower learning rate, then fewer rounds, fewer leaves, larger leaves, more L2, equal weights. Automatic
 early stopping is **off**: it would hold out a random 10% of rows and mix up time. Its importance is an in-sample
 permutation importance on 5,000 rows, for display only.
 
-**Why it is here.** A forest reduces *variance* by averaging; boosting reduces *bias* by correcting step by step.
-Racing both shows whether the second tree philosophy adds anything. It is exploratory: compared with `forest`, not
-part of `blend`.
+> **Why it is here.** A forest reduces *variance* by averaging; boosting reduces *bias* by correcting step by step.
+> Racing both shows whether the second tree philosophy adds anything. It is exploratory: compared with `forest`, not
+> part of `blend`.
 
 ### 5.5 `mlp`: a small neural network
 
@@ -587,6 +687,9 @@ part of `blend`.
 units, and returns one score. It can bend effects into smooth curves and let features work together. That freedom is
 also its risk with noisy data, so it is held back in four ways: small size, dropout, early stopping and averaging
 over seeds.
+
+<details>
+<summary><b>▸ Formulas</b>: the network and its training (Adam)</summary>
 
 **The network:**
 
@@ -615,6 +718,8 @@ v_k = \beta_2 v_{k-1} + (1 - \beta_2)\,g_k^2, \qquad
 
 with learning rate $`\eta`$ = 0.001 or 0.0003 and $`g_k`$ the gradient of $`\mathcal L`$.
 
+</details>
+
 **One fit, in two stages.**
 
 1. *Find the training length.* Train on the window minus its last 12 months; after every epoch compute the rank IC
@@ -622,9 +727,9 @@ with learning rate $`\eta`$ = 0.001 or 0.0003 and $`g_k`$ the gradient of $`\mat
    epochs without improvement, at most 40 (early stopping, Prechelt 1998).
 2. *Train for real.* Retrain on the whole window for
 
-```math
-E_2 = \max\Big(3,\ \operatorname{round}\big(E^{*} \cdot n_1 / n\big)\Big)
-```
+   ```math
+   E_2 = \max\Big(3,\ \operatorname{round}\big(E^{*} \cdot n_1 / n\big)\Big)
+   ```
 
    epochs ($`n_1`$ = rows in stage 1, $`n`$ = all rows), which keeps stage 1's number of optimizer steps, from three
    random seeds. The score is the **average of the three networks** (Hansen and Salamon 1990).
@@ -644,19 +749,24 @@ validation months:
 If $`\Delta > \mathrm{SE}_{\mathrm{paired}}`$ the model holds the baseline composite until the next re-tune (12 months
 later), and the chosen network is scored again then.
 
-**Seed agreement.** Each month the model records how far apart the three networks' scores are:
+**Seed agreement.** Each month the model records how far apart the three networks' scores are.
+
+<details>
+<summary><b>▸ Formulas</b>: the seed-dispersion measure</summary>
 
 ```math
 D_t = \frac{\operatorname{mean}_i\ \operatorname{sd}_{\mathrm{seeds}}\big(\hat s^{(1)}_{it}, \hat s^{(2)}_{it}, \hat s^{(3)}_{it}\big)}{\operatorname{sd}_i\big(\bar s_{it}\big)}
 ```
 
+</details>
+
 Low means the three networks agree, not that they are right. Its own importance measure is the input gradient,
 $`I_j = \operatorname{mean}_{\mathrm{nets}}\ \operatorname{mean}_i \lvert \partial \hat s(x_i) / \partial x_{ij} \rvert`$,
 on a sample of the latest training year.
 
-**Why it is here.** Gu, Kelly and Xiu (2020) found shallow neural networks among the best predictors of US stock
-returns. With only 25 inputs and very noisy labels, the question is whether that flexibility still helps once it is
-held back this much.
+> **Why it is here.** Gu, Kelly and Xiu (2020) found shallow neural networks among the best predictors of US stock
+> returns. With only 25 inputs and very noisy labels, the question is whether that flexibility still helps once it is
+> held back this much.
 
 ### 5.6 `mlp_regime`: the network with a market-mood input
 
@@ -664,6 +774,9 @@ held back this much.
 currently in a high-volatility "stress" state. The idea is that which factors work may depend on the market's mood
 (for example, momentum often suffers in sharp rebounds). The probability comes from a **hidden Markov model** (HMM)
 fitted on SPY's monthly returns (Hamilton 1989).
+
+<details>
+<summary><b>▸ Formulas</b>: the hidden Markov model, its filtered probability, Baum-Welch fitting</summary>
 
 **The HMM.** The market is in one of two hidden states, and each state has its own return distribution:
 
@@ -698,20 +811,35 @@ It starts from $`A_{jj} = 0.95`$, means at the 75th and 25th percentiles of the 
 times their standard deviation, and stops when the log-likelihood improves by less than $`10^{-8}`$ (at most 200
 rounds). The state with the larger $`\sigma`$ is called "stress".
 
+</details>
+
 **No look-ahead.** The HMM only ever sees SPY returns up to the decision date. Inside a tuning fold it is fitted on
 months up to the fold's last training month, so validation months never shape it; for each refit and each monthly
 decision it is fitted up to the decision month.
 
-**The "stuck" check.** Every HMM fit is described and flagged when it looks degenerate: a state almost never left
-($`A_{kk} > 0.999`$), a state lasting under 2 months on average ($`1/(1 - A_{kk}) < 2`$), a state holding under 5% of
-the months, a "stress" state with the higher average return or barely higher spread ($`\sigma_{\mathrm{stress}} < 1.15\,\sigma_{\mathrm{calm}}`$),
-a state whose average move exceeds its spread, stress in at least 80% of the months, a nearly constant probability
-(standard deviation under 0.05), or a non-finite fit. A refit's HMM is also compared with the previous refit's: if
-they put fewer than 90% of the shared months on the same side of 0.5, the "stress" label has changed its meaning.
-The check describes the fit only; it never changes an input or a prediction.
+**The "stuck" check.** Every HMM fit is described and flagged when it looks degenerate. The check describes the fit
+only; it never changes an input or a prediction.
 
-**Why it is here.** It tests the regime-switching idea directly. Its results are treated as exploratory: a filter
-that only uses past months can recognize a short storm late, or miss it.
+<details>
+<summary><b>▸ What gets flagged</b></summary>
+
+- a state almost never left ($`A_{kk} > 0.999`$);
+- a state lasting under 2 months on average ($`1/(1 - A_{kk}) < 2`$);
+- a state holding under 5% of the months;
+- a "stress" state with the higher average return or barely higher spread
+  ($`\sigma_{\mathrm{stress}} < 1.15\,\sigma_{\mathrm{calm}}`$);
+- a state whose average move exceeds its spread;
+- stress in at least 80% of the months;
+- a nearly constant probability (standard deviation under 0.05);
+- a non-finite fit.
+
+A refit's HMM is also compared with the previous refit's: if they put fewer than 90% of the shared months on the
+same side of 0.5, the "stress" label has changed its meaning.
+
+</details>
+
+> **Why it is here.** It tests the regime-switching idea directly. Its results are treated as exploratory: a filter
+> that only uses past months can recognize a short storm late, or miss it.
 
 ### 5.7 `blend`
 
@@ -723,9 +851,10 @@ s^{\mathrm{blend}}_{it} = \frac{1}{3}\sum_{m\, \in\, \{\mathrm{linear},\ \mathrm
 \frac{\operatorname{rank}_t\big(s^{m}_{it}\big)}{N^{\cap}_t}
 ```
 
-Ranks put the three models on one scale (their raw scores have different units). **Why:** models that make different
-mistakes partly cancel each other's errors when averaged. Whether the blend beats the baseline is the study's main
-question.
+Ranks put the three models on one scale (their raw scores have different units).
+
+> **Why it is here.** Models that make different mistakes partly cancel each other's errors when averaged. Whether
+> the blend beats the baseline is the study's main question.
 
 ### 5.8 Summary of the models
 
@@ -739,6 +868,8 @@ question.
 | `mlp_regime` | the above, conditional on market mood | the same, plus an HMM fitted on the past only | input gradients |
 
 All models are also compared on the same **out-of-sample permutation importance** (6.6).
+
+<p align="right"><a href="#contents">↑ Contents</a></p>
 
 ---
 
@@ -766,7 +897,10 @@ are the same baseline composite, so those months would only add zeros.
 
 Monthly return differences are autocorrelated and their volatility changes over time, so the usual t-test is too
 optimistic. The arena uses the **equal-weighted cosine (EWC)** long-run variance (Müller 2014; Lazarus, Lewis, Stock
-and Watson 2018):
+and Watson 2018).
+
+<details>
+<summary><b>▸ Formulas</b>: the EWC t-statistic</summary>
 
 ```math
 \Lambda_j = \sqrt{\frac{2}{T}}\ \sum_{t=1}^{T}\cos\!\Big(\frac{\pi j\,(t - \tfrac12)}{T}\Big)\,(d_t - \bar d), \qquad
@@ -775,7 +909,11 @@ t_{\mathrm{EWC}} = \frac{\bar d}{\sqrt{\hat\Omega / T}} \ \sim\ t_{\nu}, \qquad
 \nu = \max\big(2,\ \lfloor 0.4\,T^{2/3} \rfloor\big)
 ```
 
-(9 degrees of freedom for about 116 months). The one-sided p-value for "A beats B" is $`P(t_\nu > t_{\mathrm{EWC}})`$;
+With about 116 months the test has 9 degrees of freedom.
+
+</details>
+
+The one-sided p-value for "A beats B" is $`P(t_\nu > t_{\mathrm{EWC}})`$;
 the two-sided one is shown beside it for reference. At least 12 months are needed. For a regression (the Fama-French
 alpha) the same cosine weights are applied to $`x_t e_t`$ inside the usual sandwich formula. On series of this length
 the EWC test keeps its stated 5% error rate more closely than a Newey-West t-test (Lazarus, Lewis, Stock and Watson
@@ -817,13 +955,17 @@ This keeps the chance of any false alarm within a family at 5% or less, whatever
 
 ### 6.4 The primary questions and the exploratory checks
 
-Two tests are the study's **primary, pre-registered questions** and keep their own p-value: *does `blend` beat
-`baseline` in the account, after costs?* (one-sided), and *is `blend`'s advantage the same in the regime windows as in
-other months?* **Exploratory** checks (each variant against its base model, each model against `baseline_present`,
-and `blend` against `baseline` with financial firms removed from both) get raw p-values only and no verdict.
+Two tests are the study's **primary, pre-registered questions** and keep their own p-value:
 
-A result is called **significant** only when its adjusted p-value is below 0.05. Otherwise it reads "not shown at 5%
-(an effect up to the bound remains possible)", never "no edge" or "no difference".
+1. Does `blend` beat `baseline` in the account, after costs? (one-sided)
+2. Is `blend`'s advantage the same in the regime windows as in other months?
+
+**Exploratory** checks get raw p-values only and no verdict: each variant against its base model, each model against
+`baseline_present`, and `blend` against `baseline` with financial firms removed from both.
+
+> [!IMPORTANT]
+> A result is called **significant** only when its adjusted p-value is below 0.05. Otherwise it reads "not shown at
+> 5% (an effect up to the bound remains possible)", never "no edge" or "no difference".
 
 ### 6.5 Market regimes: is the advantage steady or concentrated?
 
@@ -837,7 +979,11 @@ Each model's monthly advantage over a yardstick is split three ways:
 
 For each regime: the months, the mean advantage and its Newey-West t (descriptive). Whether the means are **equal
 across regimes** (those with at least 6 months) is tested with Welch's F, which allows different variances (Welch
-1951):
+1951). Its p-value comes from **circular shifts** of the monthly series, which keep its autocorrelation and volatility
+clustering but break any link with the regimes.
+
+<details>
+<summary><b>▸ Formulas</b>: Welch's F and the circular-shift p-value</summary>
 
 ```math
 w_k = \frac{n_k}{s_k^2}, \qquad
@@ -845,17 +991,19 @@ w_k = \frac{n_k}{s_k^2}, \qquad
 F = \frac{\frac{1}{K-1}\sum_k w_k\,(\bar d_k - \bar d_w)^2}{1 + \frac{2(K-2)}{K^2 - 1}\sum_k \frac{(1 - w_k / \sum_{k'} w_{k'})^2}{n_k - 1}}
 ```
 
-Its p-value comes from **circular shifts**: the series is rotated by every $`s = 0, \dots, T-1`$ months with the
-labels held fixed, which keeps its autocorrelation and volatility clustering but breaks any link with the regimes:
+For the p-value, the series is rotated by every $`s = 0, \dots, T-1`$ months with the regime labels held fixed:
 
 ```math
 p = \frac{1}{T}\ \#\Big\{\, s \in \{0, \dots, T-1\} : F\big(\operatorname{roll}(d, s)\big) \ge F(d) \,\Big\}
 ```
 
 Such a p-value can never be below $`1/T`$, so a Holm family of $`m`$ regime tests can only reach 0.05 if
-$`m/T < 0.05`$; a family that could never reach significance is not allowed. Finally, an advantage is flagged
-**concentrated** when the best calendar year holds more than half of a positive total, or when leaving out one year
-turns the average to zero or below.
+$`m/T < 0.05`$; a family that could never reach significance is not allowed.
+
+</details>
+
+An advantage is flagged **concentrated** when the best calendar year holds more than half of a positive total, or
+when leaving out one year turns the average to zero or below.
 
 Regime pairs: every model against `baseline` and `classic4`, `forest` and `mlp` also against `linear`, and each
 variant against its base model.
@@ -876,10 +1024,10 @@ the Spearman correlation between two models' importance vectors (with the same b
 top-5 features. Shapley values (Shapley 1953; Štrumbelj and Kononenko 2014; Lundberg and Lee 2017) are also computed
 for each model.
 
-**Why families first.** Shuffling one of the ten value ratios leaves nine near-copies to carry the signal, so
-per-feature importance splits a family's credit unevenly between a model that uses one ratio and a model that spreads
-across all ten. Shuffling the family as a block does not. Read every importance as "what the model used", not "what
-works in markets".
+> **Why families first.** Shuffling one of the ten value ratios leaves nine near-copies to carry the signal, so
+> per-feature importance splits a family's credit unevenly between a model that uses one ratio and a model that
+> spreads across all ten. Shuffling the family as a block does not. Read every importance as "what the model used",
+> not "what works in markets".
 
 ### 6.7 Financial firms
 
@@ -908,6 +1056,21 @@ A Sharpe ratio measured over about ten years is itself an estimate with sampling
 really higher than the baseline's, or just lucky? And how much should it be discounted because several models were
 tried? These statistics are report-only and exploratory: they form no Holm family and are never called significant.
 
+| Statistic | The question it answers |
+|---|---|
+| Standard error and 90% interval (delta method) | how precise is one Sharpe ratio? |
+| Difference test (Ledoit and Wolf 2008) | is model A's Sharpe ratio really higher than model B's? |
+| Probabilistic Sharpe ratio, PSR(0) | how likely is the true Sharpe ratio to be above zero? |
+| Deflated Sharpe ratio | is the best model's Sharpe ratio more than the luck of trying several models? |
+
+> **Why these.** The leaderboard ranks the Sharpe ratios but says nothing about how sure the ranking is. The interval
+> and the difference test answer "is it real?", in the same robust framework as every other test of the arena, and
+> the deflated ratio answers "is it more than the luck of trying several models?" (Harvey, Liu and Zhu 2016 make the
+> same point for factor research).
+
+<details>
+<summary><b>▸ Formulas</b>: the series and the uncertainty of one Sharpe ratio</summary>
+
 **The series.** Monthly returns: each account in excess of the T-bill rate of the same month,
 $`x_m = R_m - r_{f,m}`$ with $`r_{f,m} = \prod_{d \in m}(1 + r_{f,d}) - 1`$, and each research book's net return (no
 risk-free rate). With $`\mu = \operatorname{mean}(x)`$, $`g = \operatorname{mean}(x^2)`$ and $`\sigma^2 = g - \mu^2`$,
@@ -927,6 +1090,11 @@ other test (6.1), now applied to the two series $`(x_t,\ x_t^2)`$:
 The 90% interval is $`\widehat{SR} \pm t_{\nu,\,0.95}\,\mathrm{se}`$. For independent normal months the standard error
 reduces to Lo's (2002) $`\sqrt{(1 + SR^2/2)/T}`$; the EWC version also allows for months that are correlated over time.
 
+</details>
+
+<details>
+<summary><b>▸ Formulas</b>: comparing the Sharpe ratios of two strategies</summary>
+
 **Two strategies (Ledoit and Wolf 2008).** On the months where both trade their own model, the difference
 $`\Delta = \widehat{SR}_A - \widehat{SR}_B`$ is a function of four averages $`(\mu_A, \mu_B, g_A, g_B)`$:
 
@@ -940,6 +1108,11 @@ with $`\Psi`$ the EWC long-run covariance of $`(x_{A,t},\ x_{B,t},\ x_{A,t}^2,\ 
 come from the same months, their common market moves cancel in the test. Each model is compared with `baseline`, in
 the account and in the research book; the arena reports $`\Delta`$ (annualized), its 90% interval, $`t`$ and the
 two-sided p-value.
+
+</details>
+
+<details>
+<summary><b>▸ Formulas</b>: the probabilistic and deflated Sharpe ratios</summary>
 
 **Probabilistic Sharpe ratio (Bailey and López de Prado 2012).** The probability that the true Sharpe ratio is above a
 benchmark $`SR^{*}`$, allowing for skewness $`\gamma_3`$ and kurtosis $`\gamma_4`$ (fat tails make a high Sharpe ratio
@@ -964,7 +1137,10 @@ Sharpe ratio is $`\mathrm{DSR} = \mathrm{PSR}(SR_0)`$: the probability that the 
 luck alone would produce. Here the $`N`$ trials are the book's model racers (every model and `blend`, not the
 yardsticks).
 
-**Read with care.**
+</details>
+
+<details>
+<summary><b>▸ Read with care</b>: the limits of these statistics</summary>
 
 - *Approximate.* In simulations of 116 months the 90% interval covers the true Sharpe ratio about 90% of the time and
   the difference test rejects a true "no difference" about 5% of the time, for independent, autocorrelated, fat-tailed
@@ -986,10 +1162,9 @@ yardsticks).
   cash, so the market's premium counts; skill against the baseline is the difference test.
 - *Power is low:* a high p-value does not mean the two Sharpe ratios are equal.
 
-**Why these.** The leaderboard ranks the Sharpe ratios but says nothing about how sure the ranking is. The interval and
-the difference test answer "is it real?", in the same robust framework as every other test of the arena, and the
-deflated ratio answers "is it more than the luck of trying several models?" (Harvey, Liu and Zhu 2016 make the same
-point for factor research).
+</details>
+
+<p align="right"><a href="#contents">↑ Contents</a></p>
 
 ---
 
@@ -1013,6 +1188,8 @@ point for factor research).
 | `forest_gb` | 3 months | 12 months | rate {0.03, 0.1} × rounds {100, 300} × leaves {15, 31} × leaf {100, 400} × L2 {0, 1} × half-life | 8 of 64 + last winner |
 | `mlp`, `mlp_regime` | 3 months | 12 months | hidden {(32), (64, 32), (128, 64)} × dropout {0.1, 0.3} × rate {0.001, 0.0003} × half-life | 6 of 24 + last winner |
 
+<p align="right"><a href="#contents">↑ Contents</a></p>
+
 ---
 
 ## 8. Where each model is in the code
@@ -1033,6 +1210,8 @@ The shared formulas these files use (the account and its Sharpe and Sortino rati
 the rank IC, the statistical tests, the regime tests, the importance measures, the Sharpe-ratio statistics and the
 simulations) belong to the study's shared library, which is not part of this repository; sections 3 to 6 write
 every one of them out.
+
+<p align="right"><a href="#contents">↑ Contents</a></p>
 
 ---
 
@@ -1064,13 +1243,24 @@ every one of them out.
 | Survivorship bias | studying only companies that still exist, which makes the past look better |
 | Look-ahead bias | using information that was not yet public on the decision date |
 
+<p align="right"><a href="#contents">↑ Contents</a></p>
+
 ---
 
 ## 10. References
 
-Links: **publisher** is the official version, which is often behind a paywall; **free** is the full published text, free to read; **free draft** is a free working-paper, preprint or author's version, which can differ slightly from the published text; **find in a library** searches WorldCat for the book. Links checked on 23 November 2026.
+The references are grouped by topic; click a topic to open its list. The links mean:
 
-**Factors and asset pricing**
+- **publisher**: the official version, often behind a paywall;
+- **free**: the full published text, free to read;
+- **free draft**: a free working paper, preprint or author's version, which can differ slightly from the published
+  text;
+- **find in a library**: searches WorldCat for the book.
+
+Links checked on 23 November 2026.
+
+<details>
+<summary><b>Factors and asset pricing</b></summary>
 
 - Ang, A., R. J. Hodrick, Y. Xing and X. Zhang (2006). The cross-section of volatility and expected returns. *Journal of Finance* 61(1). — low volatility. [publisher](https://doi.org/10.1111/j.1540-6261.2006.00836.x) · [free draft](https://www.nber.org/system/files/working_papers/w10852/w10852.pdf)
 - Banz, R. W. (1981). The relationship between return and market value of common stocks. *Journal of Financial Economics* 9(1). — size. [publisher](https://doi.org/10.1016/0304-405X%2881%2990018-0)
@@ -1094,7 +1284,10 @@ Links: **publisher** is the official version, which is often behind a paywall; *
 - Novy-Marx, R. (2013). The other side of value: the gross profitability premium. *Journal of Financial Economics* 108(1). — gross profitability. [publisher](https://doi.org/10.1016/j.jfineco.2013.01.003) · [free draft](https://mysimon.rochester.edu/novy-marx/research/OSoV.pdf)
 - Sharpe, W. F. (1964). Capital asset prices: a theory of market equilibrium under conditions of risk. *Journal of Finance* 19(3). — beta. [publisher](https://doi.org/10.1111/j.1540-6261.1964.tb02865.x)
 
-**Portfolio evaluation, costs and testing many strategies**
+</details>
+
+<details>
+<summary><b>Portfolio evaluation, costs and testing many strategies</b></summary>
 
 - Brown, S. J., W. Goetzmann, R. G. Ibbotson and S. A. Ross (1992). Survivorship bias in performance studies. *Review of Financial Studies* 5(4). [publisher](https://doi.org/10.1093/rfs/5.4.553)
 - Grinold, R. C. and R. N. Kahn (2000). *Active Portfolio Management*, 2nd ed. McGraw-Hill. — IC, the fundamental law and the information ratio. [find in a library](https://search.worldcat.org/search?q=bn:9780070248823)
@@ -1105,14 +1298,20 @@ Links: **publisher** is the official version, which is often behind a paywall; *
 - Sharpe, W. F. (1966). Mutual fund performance. *Journal of Business* 39(1); and (1994). The Sharpe ratio. *Journal of Portfolio Management* 21(1). 1966: [publisher](https://doi.org/10.1086/294846) · [free](https://web.stanford.edu/~wfsharpe/art/mfp.pdf); 1994: [publisher](https://doi.org/10.3905/jpm.1994.409501) · [free](https://web.stanford.edu/~wfsharpe/art/sr/sr.htm)
 - Sortino, F. A. and L. N. Price (1994). Performance measurement in a downside risk framework. *Journal of Investing* 3(3). — the Sortino ratio. [publisher](https://doi.org/10.3905/joi.3.3.59)
 
-**Sharpe-ratio statistics**
+</details>
+
+<details>
+<summary><b>Sharpe-ratio statistics</b></summary>
 
 - Bailey, D. H. and M. López de Prado (2012). The Sharpe ratio efficient frontier. *Journal of Risk* 15(2). — the probabilistic Sharpe ratio. [publisher](https://doi.org/10.21314/JOR.2012.255) · [free draft](https://www.davidhbailey.com/dhbpapers/sharpe-frontier.pdf)
 - Bailey, D. H. and M. López de Prado (2014). The deflated Sharpe ratio: correcting for selection bias, backtest overfitting and non-normality. *Journal of Portfolio Management* 40(5). [publisher](https://doi.org/10.3905/jpm.2014.40.5.094) · [free draft](https://www.davidhbailey.com/dhbpapers/deflated-sharpe.pdf)
 - Ledoit, O. and M. Wolf (2008). Robust performance hypothesis testing with the Sharpe ratio. *Journal of Empirical Finance* 15(5). — the test between two Sharpe ratios. [publisher](https://doi.org/10.1016/j.jempfin.2008.03.002) · [free](https://www.econ.uzh.ch/dam/jcr:ffffffff-935a-b0d6-0000-00007214c2bc/jef_2008pdf.pdf)
 - Lo, A. W. (2002). The statistics of Sharpe ratios. *Financial Analysts Journal* 58(4). — the standard error of a Sharpe ratio and its annualization. [publisher](https://doi.org/10.2469/faj.v58.n4.2453)
 
-**Machine learning**
+</details>
+
+<details>
+<summary><b>Machine learning</b></summary>
 
 - Bergstra, J. and Y. Bengio (2012). Random search for hyper-parameter optimization. *Journal of Machine Learning Research* 13. [free](https://www.jmlr.org/papers/volume13/bergstra12a/bergstra12a.pdf)
 - Breiman, L. (1996). Bagging predictors. *Machine Learning* 24(2). [publisher](https://doi.org/10.1007/BF00058655) · [free draft](https://www.stat.berkeley.edu/~breiman/bagging.pdf)
@@ -1134,13 +1333,19 @@ Links: **publisher** is the official version, which is often behind a paywall; *
 - Tibshirani, R. (1996). Regression shrinkage and selection via the lasso. *Journal of the Royal Statistical Society B* 58(1). [publisher](https://doi.org/10.1111/j.2517-6161.1996.tb02080.x)
 - Zou, H. and T. Hastie (2005). Regularization and variable selection via the elastic net. *Journal of the Royal Statistical Society B* 67(2). — Lasso with correlated features. [publisher](https://doi.org/10.1111/j.1467-9868.2005.00503.x) · [free](https://hastie.su.domains/Papers/B67.2%20%282005%29%20301-320%20Zou%20%26%20Hastie.pdf)
 
-**Market regimes**
+</details>
+
+<details>
+<summary><b>Market regimes</b></summary>
 
 - Baum, L. E., T. Petrie, G. Soules and N. Weiss (1970). A maximization technique occurring in the statistical analysis of probabilistic functions of Markov chains. *Annals of Mathematical Statistics* 41(1). [publisher](https://doi.org/10.1214/aoms/1177697196)
 - Hamilton, J. D. (1989). A new approach to the economic analysis of nonstationary time series and the business cycle. *Econometrica* 57(2). [publisher](https://doi.org/10.2307/1912559)
 - Rabiner, L. R. (1989). A tutorial on hidden Markov models and selected applications in speech recognition. *Proceedings of the IEEE* 77(2). — the forward algorithm and Baum-Welch. [publisher](https://doi.org/10.1109/5.18626)
 
-**Statistics**
+</details>
+
+<details>
+<summary><b>Statistics</b></summary>
 
 - Efron, B. (1979). Bootstrap methods: another look at the jackknife. *Annals of Statistics* 7(1). [publisher](https://doi.org/10.1214/aos/1176344552)
 - Holm, S. (1979). A simple sequentially rejective multiple test procedure. *Scandinavian Journal of Statistics* 6(2). [publisher](https://www.jstor.org/stable/4615733)
@@ -1152,10 +1357,15 @@ Links: **publisher** is the official version, which is often behind a paywall; *
 - Spearman, C. (1904). The proof and measurement of association between two things. *American Journal of Psychology* 15(1). [publisher](https://doi.org/10.2307/1412159) · [free (2010 reprint)](https://academic.oup.com/ije/article/39/5/1137/803271)
 - Welch, B. L. (1951). On the comparison of several mean values: an alternative approach. *Biometrika* 38(3/4). [publisher](https://doi.org/10.1093/biomet/38.3-4.330)
 
-**Explaining models**
+</details>
+
+<details>
+<summary><b>Explaining models</b></summary>
 
 - Lundberg, S. M. and S.-I. Lee (2017). A unified approach to interpreting model predictions. *Advances in Neural Information Processing Systems* 30. [free](https://proceedings.neurips.cc/paper_files/paper/2017/file/8a20a8621978632d76c43dfd28b67767-Paper.pdf)
 - Shapley, L. S. (1953). A value for n-person games. In H. W. Kuhn and A. W. Tucker (eds.), *Contributions to the Theory of Games II*. Princeton University Press. [publisher](https://doi.org/10.1515/9781400881970-018) · [free draft](https://www.rand.org/pubs/papers/P295.html)
 - Štrumbelj, E. and I. Kononenko (2014). Explaining prediction models and individual predictions with feature contributions. *Knowledge and Information Systems* 41(3). — sampled Shapley values. [publisher](https://doi.org/10.1007/s10115-013-0679-x)
-#   F a c t o r - I n v e s t i n g  
- 
+
+</details>
+
+<p align="right"><a href="#contents">↑ Contents</a></p>
