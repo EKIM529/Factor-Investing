@@ -30,7 +30,7 @@ def make_blend(preds: dict[str, pd.DataFrame], members) -> pd.DataFrame:
         p["date"] = pd.to_datetime(p["date"])
         p[m] = p.groupby("date")["score"].rank(pct=True)
         parts.append(p.drop(columns="score").set_index(["date", "ticker"]))
-    both = pd.concat(parts, axis=1, join="inner")
+    both = pd.concat(parts, axis=1, join="inner").dropna()
     return both.mean(axis=1).rename("score").reset_index().sort_values(["date", "ticker"], kind="stable") \
         .reset_index(drop=True)
 
@@ -120,7 +120,8 @@ def ewc_bound(mean: float, t: float, nu: int, side: str) -> dict:
         out["bound_lo"], out["bound_hi"] = -math.inf, mean + q95 * se
     else:
         out["bound_lo"], out["bound_hi"] = mean - q95 * se, mean + q95 * se
-    out["mde"] = (q95 + float(st.t.ppf(0.80, nu))) * se
+    q_test = q95 if side in ("greater", "less") else float(st.t.ppf(0.975, nu))
+    out["mde"] = (q_test + float(st.t.ppf(0.80, nu))) * se
     return out
 
 
@@ -172,28 +173,56 @@ EXPLORATORY_VERDICT = "exploratory: no verdict"
 def verdict(row) -> str:
     if row.get("family") == "exploratory":
         return EXPLORATORY_VERDICT
-    if bool(row.get("significant")):
-        return "significant"
     p = row.get("p_holm")
+    short = _is_short(row.get("family"), row.get("months"), row.get("p"))
+    flag = row.get("significant")
+    if (flag is True or (isinstance(flag, np.bool_) and bool(flag))) and not short \
+            and row.get("family") in HOLM_FAMILIES + PREREGISTERED \
+            and (p is None or (np.isfinite(float(p)) and float(p) < 0.05)):
+        return "significant"
     if p is None or not np.isfinite(float(p)):
         return "not available"
+    if float(p) < 0.05 and short:
+        return SHORT_VERDICT
     return "not shown at 5% (an effect up to the bound remains possible)"
 
 
 HOLM_FAMILIES = ("vs_baseline", "vs_classic4", "blend_vs_members", "regime_confirmatory", "ff_alpha")
 PREREGISTERED = ("primary", "primary_regime")
+EWC_FAMILIES = ("primary", "vs_baseline", "vs_classic4", "blend_vs_members", "ff_alpha")
+MIN_NU = 4
+SHORT_NOTE = "fewer than 32 months (EWC nu < 4): too little evidence to call it significant; numbers kept for reference"
+SHORT_VERDICT = "too few months to call significant (fewer than 32)"
+
+
+def _is_short(family, months, p) -> bool:
+    try:
+        m, p = float(months), float(p)
+    except (TypeError, ValueError):
+        return False
+    return family in EWC_FAMILIES and np.isfinite(p) and np.isfinite(m) and m > 0 and stats.ewc_dof(int(m)) < MIN_NU
+
+
+def too_short(tests: pd.DataFrame) -> pd.Series:
+    return pd.Series([_is_short(f, m, p) for f, m, p in zip(tests["family"], tests["months"], tests["p"])],
+                     index=tests.index, dtype=bool)
 
 
 def adjust(tests: pd.DataFrame, floors: dict) -> pd.DataFrame:
-    tests = tests.copy()
+    tests = tests.reset_index(drop=True)
     tests["p_holm"] = np.nan
     fam = tests["family"].isin(HOLM_FAMILIES)
     if fam.any():
         tests.loc[fam, "p_holm"] = stats.holm_by_family(tests.loc[fam], floors=floors).to_numpy()
     pre = tests["family"].isin(PREREGISTERED)
     tests.loc[pre, "p_holm"] = tests.loc[pre, "p"]
+    short = too_short(tests)
     tests["significant"] = (tests["family"].isin(HOLM_FAMILIES + PREREGISTERED)
-                            & (tests["p_holm"] < 0.05)).astype(bool)
+                            & (tests["p_holm"] < 0.05) & ~short).astype(bool)
+    if short.any():
+        tests["note"] = tests["note"].astype(object)
+        tests.loc[short, "note"] = [f"{n}; {SHORT_NOTE}" if isinstance(n, str) and n else SHORT_NOTE
+                                    for n in tests.loc[short, "note"]]
     order = {f: i for i, f in enumerate(PREREGISTERED + HOLM_FAMILIES + ("exploratory",))}
     tests["_o"] = tests["family"].map(order).fillna(len(order))
     return tests.sort_values("_o", kind="stable").drop(columns="_o").reset_index(drop=True)
@@ -303,6 +332,36 @@ def break_even_rows(open_adj, close_adj, preds, racer_names, top_q, min_names, c
     return out
 
 
+def compounded_break_even(curves: dict, racer_names, owns: dict | None) -> dict:
+    costs = sorted({c for (_, c) in curves})
+    out = {}
+    for n in racer_names:
+        if n == "baseline":
+            continue
+        pts, g, ruined = [], [], False
+        for c in costs:
+            if (n, c) not in curves or ("baseline", c) not in curves:
+                continue
+            ra, rb = metrics.monthly_returns(curves[(n, c)]), metrics.monthly_returns(curves[("baseline", c)])
+            if (1.0 + ra <= 0).any() or (1.0 + rb <= 0).any():
+                ruined = True
+                break
+            lr = (np.log1p(ra) - np.log1p(rb)).dropna()
+            lr = regimes.own_window(lr, n, "baseline", owns)
+            if len(lr):
+                pts.append(c)
+                g.append(float(lr.sum()))
+        if ruined or not pts or g[0] <= 0:
+            out[n] = "n/a"
+            continue
+        out[n] = f"> {pts[-1]:g}"
+        for (c0, g0), (c1, g1) in zip(zip(pts, g), zip(pts[1:], g[1:])):
+            if g0 > 0 >= g1:
+                out[n] = float(c0 + (c1 - c0) * g0 / (g0 - g1))
+                break
+    return out
+
+
 def arena_inputs(runs: dict, data: dict, race_cfg: dict, profile: str, root: Path) -> SimpleNamespace:
     a = SimpleNamespace(runs=runs, data=data, race_cfg=race_cfg, profile=profile, root=root, notes=[])
     a.panel = data["panel"].copy()
@@ -311,9 +370,8 @@ def arena_inputs(runs: dict, data: dict, race_cfg: dict, profile: str, root: Pat
     a.open_adj, a.close_adj = prices["open_adj"], prices["close_adj"]
     a.close_raw = prices["close"] if isinstance(prices.get("close"), pd.DataFrame) else a.close_adj
     a.dates = sorted(pd.to_datetime(next(iter(runs.values()))["preds"]["date"].unique()))
-    if profile != "full":
-        a.open_adj, a.close_adj = a.open_adj.loc[:a.dates[-1]], a.close_adj.loc[:a.dates[-1]]
-        a.close_raw = a.close_raw.loc[:a.dates[-1]]
+    a.open_adj, a.close_adj = a.open_adj.loc[:a.dates[-1]], a.close_adj.loc[:a.dates[-1]]
+    a.close_raw = a.close_raw.loc[:a.dates[-1]]
     a.port = race_cfg.get("portfolio", {})
     a.top_q = float(a.port.get("top_quantile", 0.20))
     a.min_names = int(race_cfg.get(profile, {}).get("min_names", a.port.get("min_names", 20))) if profile != "full" \
@@ -365,7 +423,8 @@ def arena_race(a: SimpleNamespace) -> None:
     a.curves_bh = {}
     for sym, key in (("SPY", "spy"), ("RSP", "rsp")):
         if sym in a.close_adj and a.close_adj[sym].notna().any():
-            a.curves_bh[key] = metrics.buy_and_hold(a.close_adj[sym], start, a.capital)
+            a.curves_bh[key] = metrics.buy_and_hold(a.close_adj[sym], start, a.capital,
+                                                    a.open_adj[sym] if sym in a.open_adj else None)
         else:
             a.notes.append(f"{sym} buy-and-hold not raced: no {sym} prices in the data")
     a.replica, _ = run_account(a.open_adj, a.close_adj, {t: v for t, v in metrics.members_picks(a.panel, a.dates).items()
@@ -449,7 +508,8 @@ def arena_comparisons(a: SimpleNamespace) -> None:
                 rows.append(diff_row("blend_vs_members", "blend", m, book, ser["blend"], ser[m], "greater", owns=owns))
     for n in a.model_racers:
         rows.append(diff_row("exploratory", n, "baseline_present", "account", monthly[n], monthly["baseline_present"],
-                             note="exploratory yardstick baseline_present; raw p only"))
+                             note="exploratory yardstick baseline_present; raw p only",
+                             owns=owns))
     if a.ex_fin:
         rows.append(diff_row("exploratory", "blend", "baseline ex-financials", "account",
                              metrics.monthly_returns(a.ex_fin["blend"]), metrics.monthly_returns(a.ex_fin["baseline"]),
@@ -466,7 +526,7 @@ def arena_comparisons(a: SimpleNamespace) -> None:
 
 def arena_regimes(a: SimpleNamespace) -> None:
     rows, monthly, book_m, owns = a.rows, a.monthly, a.book_m, a.owns
-    spy_close = a.close_adj["SPY"] if "SPY" in a.close_adj else None
+    spy_close = a.close_raw["SPY"] if "SPY" in a.close_raw else a.close_adj["SPY"] if "SPY" in a.close_adj else None
     vix = a.close_raw["^VIX"] if "^VIX" in a.close_raw else None
     pairs = regime_pairs(a.model_racers, monthly)
     reg_tables, conc_tables = [], []
@@ -535,17 +595,22 @@ def arena_adjust(a: SimpleNamespace) -> None:
 
 
 def arena_costs(a: SimpleNamespace) -> None:
-    cs = []
+    cs, curves = [], {}
     for bps in a.port.get("cost_sensitivity_bps", [0, 10, 50]):
         for n in a.racer_names + ["baseline"]:
             if n in [r["racer"] for r in cs if r["bps"] == bps]:
                 continue
             eq, tr = run_account(a.open_adj, a.close_adj, picks_from_scores(a.preds[n], a.top_q, a.min_names),
                                  a.capital, float(bps))
+            curves[(n, float(bps))] = eq
             s = summary(eq, tr, a.rf)
             cs.append({"racer": n, "bps": bps, "final_value": s["final_value"], "cagr": s["cagr"],
                        "sharpe": s["sharpe"], "sortino": s["sortino"], "total_costs": s["total_costs"]})
-    cs += break_even_rows(a.open_adj, a.close_adj, a.preds, a.racer_names, a.top_q, a.min_names, a.capital, a.owns)
+    comp = compounded_break_even(curves, a.racer_names, a.owns)
+    be = break_even_rows(a.open_adj, a.close_adj, a.preds, a.racer_names, a.top_q, a.min_names, a.capital, a.owns)
+    for row in be:
+        row["break_even_bps_compounded"] = comp.get(row["racer"], "n/a")
+    cs += be
     a.cost_table = pd.DataFrame(cs)
 
 

@@ -64,7 +64,7 @@ The models ("racers"):
 |---|---|---|---|---|
 | `baseline` | the average of the 25 feature ranks, each counting 4%, never changed | nothing | never | never |
 | `linear` | a weighted sum of the 25 ranks, weights learned by Lasso or Ridge regression | straight-line effects | every month | every 12 months |
-| `forest` | 300 decision trees grown on random halves of the data, answers averaged | curves and interactions | every 3 months | every 12 months |
+| `forest` | 300 decision trees, each grown on a random half-size sample of the rows (drawn with replacement), answers averaged | curves and interactions | every 3 months | every 12 months |
 | `forest_gb` | trees added one at a time, each fixing what the earlier ones got wrong | curves and interactions | every 3 months | every 12 months |
 | `mlp` | a small neural network, three copies from different random starts, averaged | smooth curves and interactions | every 3 months | every 12 months |
 | `mlp_regime` | `mlp` plus the probability that the market is in a "stress" state | the above, by market mood | every 3 months | every 12 months |
@@ -199,13 +199,17 @@ X_{ijt} = \frac{\mathrm{rank}_t\!\big(\mathrm{clip}(x_{ijt},\ q_{0.01},\ q_{0.99
 \qquad X_{ijt} = 0.5 \ \text{ if } x_{ijt} \text{ is missing}
 ```
 
-($`N_{jt}`$ = the number of members with a value; ties share their average rank). The models learn from the
+($`N_{jt}`$ = the number of members with a value; ties share their average rank). Clipping before ranking does not
+change the order; it only ties the most extreme 1% at each end. The models learn from the
 **centred rank of the next-month return**:
 
 ```math
 r_{i,t+1} = \frac{P^{\mathrm{adj}}_{i,t+1}}{P^{\mathrm{adj}}_{it}} - 1, \qquad
 y_{it} = \frac{\mathrm{rank}_t(r_{i,t+1})}{N_t} - 0.5 \in [-0.5,\ 0.5]
 ```
+
+With ranks $`1, \dots, N_t`$ the label runs from $`1/N_t - 0.5`$ to $`0.5`$, so its monthly mean is $`1/(2N_t)`$
+rather than exactly 0 (about 0.001 for 500 stocks); the models' intercepts absorb it.
 
 > **Why ranks.** Stock returns have extreme outliers and their overall level moves with the market. Ranks keep only
 > what the strategy uses, *which stocks did better than which*, so one extreme month cannot dominate training, and
@@ -303,11 +307,13 @@ and the net return is gross minus cost.
 | `baseline_present` | like `baseline`, but averaging only the features a stock actually reports (exploratory) | does the neutral 0.5 for missing data matter? |
 
 Except the two buy-and-hold funds, every yardstick is traded with the same account model as the racers (the replica
-quarterly and without costs, the others monthly at 10 bp).
+quarterly and without costs, the others monthly at 10 bp). The two funds are bought like every account: the capital
+is cash on the first decision date and buys at the next trading day's open.
 
 ### 3.8 Performance measures
 
-For the account ($`E_d`$ = account value on day $`d`$, $`r_d`$ = daily return, $`Y`$ = years):
+Every curve ends at the last decision date, so a month still running when the data end is never counted as a
+whole month. For the account ($`E_d`$ = account value on day $`d`$, $`r_d`$ = daily return, $`Y`$ = years):
 
 | Measure | Formula | What it tells you |
 |---|---|---|
@@ -401,8 +407,20 @@ c^{*}_{\mathrm{bp}} = 10^{4} \cdot \frac{\overline{\Delta g}}{\overline{\Delta \
 
 where $`\Delta g_m`$ is the model's monthly return at zero cost minus the baseline's, and $`\Delta \tau_m`$ the
 difference in monthly turnover. Since the net advantage is about $`\Delta g - c\,\Delta\tau`$, $`c^{*}`$ is the cost
-per trade at which the model's edge is used up ("n/a" when either average is zero or negative). It is report-only
-(Grundy and Martin 2001; Novy-Marx and Velikov 2016).
+per trade at which the model's edge is used up ("n/a" when either average is zero or negative). Both averages run
+over the months $`m`$ where the model and the baseline trade their own model. This simple version ignores
+compounding, so a second, **compounded break-even** is printed beside it: the cost at which the model's growth over
+those months falls to the baseline's (both accounts rerun at that cost), interpolated between the reruns at 0, 10
+and 50 bp:
+
+```math
+g(c) = \sum_{m} \ln\frac{1 + r^{\mathrm{model}}_{m}(c)}{1 + r^{\mathrm{baseline}}_{m}(c)}, \qquad
+c^{*}_{\mathrm{comp}} = c_0 + (c_1 - c_0)\,\frac{g(c_0)}{g(c_0) - g(c_1)}
+```
+
+where $`r_m(c)`$ is the account's return in month $`m`$ when every trade costs $`c`$, and $`c_0 < c_1`$ are the
+neighbouring costs with $`g(c_0) > 0 \ge g(c_1)`$ ("n/a" when $`g(0) \le 0`$; "> 50" when $`g(50) > 0`$). Both are
+report-only (Grundy and Martin 2001; Novy-Marx and Velikov 2016).
 
 <p align="right"><a href="#contents">↑ Contents</a></p>
 
@@ -433,8 +451,9 @@ fold 3  ============================================.############
         =  training months      .  one-month gap (embargo)      #  12 validation months
 ```
 
-Three expanding folds, each validated on 12 months, with a one-month gap so that no label overlaps the validation
-period; a fold needs at least 36 training months. With $`L = t-1`$ the last training month, fold $`k = 3, 2, 1`$
+Up to three expanding folds, each validated on 12 months, with a one-month gap so that no label overlaps the
+validation period; a fold needs at least 36 training months, so a re-tune with less history uses fewer folds (the
+race's first re-tune, on 2016-10-31, has 2). With $`L = t-1`$ the last training month, fold $`k = 3, 2, 1`$
 validates on months $`L - 12k + 1, \dots, L - 12(k-1)`$ and trains on months $`\le L - 12k - 1`$.
 
 > **Why not ordinary cross-validation.** Shuffled folds would train on 2019 and test on 2018, which leaks the future.
@@ -451,7 +470,7 @@ scores and the realized returns, computed month by month and then averaged:
 \qquad \mathrm{SE} = \frac{\mathrm{sd}(\mathrm{IC}_1, \dots, \mathrm{IC}_M)}{\sqrt{M}}
 ```
 
-over the $`M = 36`$ validation months of the three folds (months with fewer than 20 stocks are skipped).
+over the validation months of the folds, $`M = 36`$ with three folds (months with fewer than 20 stocks are skipped).
 
 > **Why rank IC.** The portfolio only uses the *order* of the scores, and the rank IC measures exactly that order.
 > Grinold's "fundamental law" links it to performance: information ratio ≈ IC × √(number of independent bets)
@@ -528,7 +547,9 @@ so the weights $`b_j`$ are comparable across features. A column that is constant
 \text{Lasso:}\ \ \min_{a,b}\ \tfrac12 \sum_i \omega_i\,(y_i - a - z_i^\top b)^2 + \alpha\lVert b\rVert_1
 ```
 
-(Hoerl and Kennard 1970; Tibshirani 1996). Both solvers work on the $`25 \times 25`$ Gram matrix
+(Hoerl and Kennard 1970; Tibshirani 1996). Because $`\sum_i \omega_i = 1`$, the loss is a weighted *mean*: with
+equal weights this Ridge $`\alpha`$ equals scikit-learn's Ridge penalty divided by the number of rows, while the
+Lasso $`\alpha`$ is on scikit-learn's Lasso scale. Both solvers work on the $`25 \times 25`$ Gram matrix
 $`G = Z^\top \Omega Z`$ and the vector $`c = Z^\top \Omega\,(y - \bar y)`$, so after one pass over the rows every
 further step costs only $`O(25^2)`$, however many stock-months there are.
 
@@ -815,7 +836,10 @@ rounds). The state with the larger $`\sigma`$ is called "stress".
 
 **No look-ahead.** The HMM only ever sees SPY returns up to the decision date. Inside a tuning fold it is fitted on
 months up to the fold's last training month, so validation months never shape it; for each refit and each monthly
-decision it is fitted up to the decision month.
+decision it is fitted up to the decision month. One consequence: at a refit, the stress inputs of the older
+*training* months are filtered with parameters estimated on data up to the decision month, for the oldest months
+years later than them (the probabilities are filtered, never smoothed; the labels are untouched). The input of the
+decision month itself uses only returns known at that close.
 
 **The "stuck" check.** Every HMM fit is described and flagged when it looks degenerate. The check describes the fit
 only; it never changes an input or a prediction.
@@ -844,7 +868,7 @@ same side of 0.5, the "stress" label has changed its meaning.
 ### 5.7 `blend`
 
 Each month, the scores of `linear`, `forest` and `mlp` are turned into percentile ranks among the stocks all three
-scored, and averaged:
+scored (a stock one of them could not score is left out), and averaged:
 
 ```math
 s^{\mathrm{blend}}_{it} = \frac{1}{3}\sum_{m\, \in\, \{\mathrm{linear},\ \mathrm{forest},\ \mathrm{mlp}\}}
@@ -914,7 +938,12 @@ With about 116 months the test has 9 degrees of freedom.
 </details>
 
 The one-sided p-value for "A beats B" is $`P(t_\nu > t_{\mathrm{EWC}})`$;
-the two-sided one is shown beside it for reference. At least 12 months are needed. For a regression (the Fama-French
+the two-sided one is shown beside it for reference. At least 12 months are needed, and a result can be called
+significant only with $`\nu \ge 4`$, i.e. at least 32 months. This is a minimum-evidence rule: with $`\nu`$ = 2 or 3
+the p-value from $`t_\nu`$ is still valid, but the variance estimate rests on two or three numbers, and a short
+sample cannot tell a lasting edge from a passing tilt (a 17-month practice comparison gave $`t_{\mathrm{EWC}} = 46`$
+where the ordinary t was 4.6). A shorter test keeps its numbers, with a note; if its adjusted p is below 0.05 it
+reads "too few months to call significant (fewer than 32)". For a regression (the Fama-French
 alpha) the same cosine weights are applied to $`x_t e_t`$ inside the usual sandwich formula. On series of this length
 the EWC test keeps its stated 5% error rate more closely than a Newey-West t-test (Lazarus, Lewis, Stock and Watson
 2018).
@@ -926,10 +955,11 @@ A p-value above 0.05 means "not shown", not "no difference". So each test also r
 ```math
 \mathrm{se} = \Big\lvert \frac{\bar d}{t_{\mathrm{EWC}}} \Big\rvert, \qquad
 \text{lower bound} = \bar d - t_{\nu,\,0.95}\ \mathrm{se}, \qquad
-\mathrm{MDE} = \big(t_{\nu,\,0.95} + t_{\nu,\,0.80}\big)\ \mathrm{se}
+\mathrm{MDE} = \big(q + t_{\nu,\,0.80}\big)\ \mathrm{se}
 ```
 
-The bound is one-sided at 95% (a two-sided 90% interval for two-sided tests). The **minimum detectable effect** is the
+where $`q`$ is the critical value of the row's own 5% test: $`t_{\nu,\,0.95}`$ for a one-sided row and
+$`t_{\nu,\,0.975}`$ for a two-sided one. The bound is one-sided at 95% (a two-sided 90% interval for two-sided tests). The **minimum detectable effect** is the
 smallest true monthly advantage the test would find 80% of the time. If the MDE is larger than any realistic edge, a
 "not shown" result says little.
 
@@ -964,8 +994,10 @@ Two tests are the study's **primary, pre-registered questions** and keep their o
 `baseline_present`, and `blend` against `baseline` with financial firms removed from both.
 
 > [!IMPORTANT]
-> A result is called **significant** only when its adjusted p-value is below 0.05. Otherwise it reads "not shown at
-> 5% (an effect up to the bound remains possible)", never "no edge" or "no difference".
+> A result is called **significant** only when its adjusted p-value is below 0.05 and, for an EWC test, it rests on
+> at least 32 months ($`\nu \ge 4`$). A shorter test that clears 5% reads "too few months to call significant
+> (fewer than 32)". Otherwise a result reads "not shown at 5% (an effect up to the bound remains possible)", never
+> "no edge" or "no difference".
 
 ### 6.5 Market regimes: is the advantage steady or concentrated?
 
@@ -974,8 +1006,8 @@ Each model's monthly advantage over a yardstick is split three ways:
 - **Windows:** the COVID-19 crash and recovery (2020-02 to 2020-12), the 2022 rate-hike bear market (2022-01 to
   2022-10), and all other months. These windows are chosen after the fact.
 - **Calendar years** (a partial first or last year with fewer than 6 months is merged into its neighbour).
-- **Stress**, known on the decision date: the month after $`t`$ is "stress" if SPY closed at least 10% below its
-  252-day high at $`t`$, or the VIX closed at 30 or more; otherwise "calm".
+- **Stress**, known on the decision date: the month after $`t`$ is "stress" if SPY's closing price (not adjusted for
+  dividends) was at least 10% below its 252-day high at $`t`$, or the VIX closed at 30 or more; otherwise "calm".
 
 For each regime: the months, the mean advantage and its Newey-West t (descriptive). Whether the means are **equal
 across regimes** (those with at least 6 months) is tested with Welch's F, which allows different variances (Welch
@@ -1176,7 +1208,7 @@ yardsticks).
 | Starting capital | USD 1,000,000 |
 | Portfolio | top 20% by score, at least 20 names, equal weights, next-day open |
 | Trading cost | 10 bp one way; sensitivity at 0, 10 and 50 bp |
-| Validation folds | 3 folds × 12 months, 1-month gap, at least 36 training months |
+| Validation folds | up to 3 folds × 12 months, 1-month gap, at least 36 training months |
 | Importance intervals | 90%, 12-month blocks, 2,000 bootstrap draws |
 | Simulations | 1,000 per family; fill day 1–3; cost 5–15 bp; 10% unavailable; 12-month blocks |
 | Sharpe statistics | monthly series; 90% intervals; EWC with $`\nu = \lfloor 0.4\,T^{2/3}\rfloor`$ (9 for about 116 months); at least 12 months |
@@ -1204,7 +1236,7 @@ yardsticks).
 | `models/mlp_net.py` | `mlp` (5.5) | `Net`, `train_net`, `stage2_epochs`, `start_floor`, `seed_dispersion`, `MLPRacer` |
 | `models/regime.py` | the hidden Markov model (5.6) | `fit_hmm`, `filtered_stress_prob`, `fit_stress`, `hmm_diagnostics` |
 | `models/mlp_regime.py` | `mlp_regime` (5.6) | `MLPRegimeRacer` |
-| `arena.py` | `blend` and the arena's statistics (5.7, 6) | `make_blend`, `survivorship_gap`, `ff_alphas`, `diff_row`, `ewc_bound`, `adjust`, `regime_pairs`, `importance_comparison`, `break_even_rows`, `monthly_rf`, `arena_sharpe`, `run_arena` |
+| `arena.py` | `blend` and the arena's statistics (5.7, 6) | `make_blend`, `survivorship_gap`, `ff_alphas`, `diff_row`, `ewc_bound`, `too_short`, `adjust`, `regime_pairs`, `importance_comparison`, `break_even_rows`, `compounded_break_even`, `monthly_rf`, `arena_sharpe`, `run_arena` |
 
 The shared formulas these files use (the account and its Sharpe and Sortino ratios, the time-ordered folds and
 the rank IC, the statistical tests, the regime tests, the importance measures, the Sharpe-ratio statistics and the
