@@ -168,7 +168,7 @@ Notes on the table:
 Beta is the ordinary least-squares slope
 
 ```math
-\beta_{it} = \frac{\widehat{\operatorname{Cov}}\big(r_i - r_f,\; r_{\mathrm{SPY}} - r_f\big)}{\widehat{\operatorname{Var}}\big(r_{\mathrm{SPY}} - r_f\big)}
+\beta_{it} = \frac{\widehat{\mathrm{Cov}}\big(r_i - r_f,\; r_{\mathrm{SPY}} - r_f\big)}{\widehat{\mathrm{Var}}\big(r_{\mathrm{SPY}} - r_f\big)}
 ```
 
 over the last 36 monthly returns, with $`r_f`$ the 13-week Treasury-bill rate (Sharpe 1964).
@@ -195,7 +195,7 @@ Every month, separately, each raw feature is clipped at its 1st and 99th percent
 percentile rank among that month's members, and a missing value becomes the neutral 0.5:
 
 ```math
-X_{ijt} = \frac{\operatorname{rank}_t\!\big(\operatorname{clip}(x_{ijt},\ q_{0.01},\ q_{0.99})\big)}{N_{jt}} \in (0, 1],
+X_{ijt} = \frac{\mathrm{rank}_t\!\big(\mathrm{clip}(x_{ijt},\ q_{0.01},\ q_{0.99})\big)}{N_{jt}} \in (0, 1],
 \qquad X_{ijt} = 0.5 \ \text{ if } x_{ijt} \text{ is missing}
 ```
 
@@ -204,7 +204,7 @@ X_{ijt} = \frac{\operatorname{rank}_t\!\big(\operatorname{clip}(x_{ijt},\ q_{0.0
 
 ```math
 r_{i,t+1} = \frac{P^{\mathrm{adj}}_{i,t+1}}{P^{\mathrm{adj}}_{it}} - 1, \qquad
-y_{it} = \frac{\operatorname{rank}_t(r_{i,t+1})}{N_t} - 0.5 \in [-0.5,\ 0.5]
+y_{it} = \frac{\mathrm{rank}_t(r_{i,t+1})}{N_t} - 0.5 \in [-0.5,\ 0.5]
 ```
 
 > **Why ranks.** Stock returns have extreme outliers and their overall level moves with the market. Ranks keep only
@@ -244,7 +244,7 @@ payout yield and growth 8% each, size, reversal and liquidity 4% each).
 The number of names held is
 
 ```math
-n_t = \min\!\Big(N_t,\ \max\big(20,\ \operatorname{round}(0.2\,N_t)\big)\Big)
+n_t = \min\!\Big(N_t,\ \max\big(20,\ \mathrm{round}(0.2\,N_t)\big)\Big)
 ```
 
 With $`V`$ the account's value at the next open and
@@ -277,7 +277,7 @@ equal weights, entered at the next open after $`t`$ and closed at the next open 
 ```math
 R^{\mathrm{LS}}_{t+1} = \frac{1}{n}\sum_{i \in \mathrm{top}} \Big(\frac{O_{i}^{\,\mathrm{exit}}}{O_{i}^{\,\mathrm{entry}}} - 1\Big)
  - \frac{1}{n}\sum_{i \in \mathrm{bottom}} \Big(\frac{O_{i}^{\,\mathrm{exit}}}{O_{i}^{\,\mathrm{entry}}} - 1\Big),
-\qquad n = \max\big(1,\ \operatorname{round}(0.2\,N_t)\big)
+\qquad n = \max\big(1,\ \mathrm{round}(0.2\,N_t)\big)
 ```
 
 with $`O`$ the adjusted open. The cost is $`c\,\big(\lVert w^{L}_t - w^{L}_{t-1}\rVert_1 + \lVert w^{S}_t - w^{S}_{t-1}\rVert_1\big)`$
@@ -312,15 +312,15 @@ For the account ($`E_d`$ = account value on day $`d`$, $`r_d`$ = daily return, $
 | Measure | Formula | What it tells you |
 |---|---|---|
 | Annual return (CAGR) | $`(E_T/E_0)^{1/Y} - 1`$, $`Y`$ = calendar days / 365.25 | the steady yearly growth rate |
-| Volatility | $`\sqrt{252}\,\operatorname{sd}(r_d)`$ | how bumpy the ride is |
-| Sharpe ratio | $`\sqrt{252}\;\overline{(r_d - r_{f,d})}\,/\,\operatorname{sd}(r_d - r_{f,d})`$ | return per unit of risk, above cash (Sharpe 1966, 1994) |
-| Sortino ratio | $`\sqrt{252}\;\overline{(r_d - r_{f,d})}\,/\,\mathrm{DD}`$, $`\mathrm{DD} = \sqrt{\operatorname{mean}_d \min(r_d - r_{f,d},\ 0)^2}`$ | return per unit of *downside* risk: only losing days count (Sortino and Price 1994) |
+| Volatility | $`\sqrt{252}\,\mathrm{sd}(r_d)`$ | how bumpy the ride is |
+| Sharpe ratio | $`\sqrt{252}\;\overline{(r_d - r_{f,d})}\,/\,\mathrm{sd}(r_d - r_{f,d})`$ | return per unit of risk, above cash (Sharpe 1966, 1994) |
+| Sortino ratio | $`\sqrt{252}\;\overline{(r_d - r_{f,d})}\,/\,\mathrm{DD}`$, $`\mathrm{DD} = \sqrt{\mathrm{mean}_d \min(r_d - r_{f,d},\ 0)^2}`$ | return per unit of *downside* risk: only losing days count (Sortino and Price 1994) |
 | Risk-free rate | $`r_{f,d} = (1 + y_d/100)^{1/252} - 1`$, $`y_d`$ = 13-week T-bill yield in % | the return on cash |
 | Maximum drawdown | $`\min_d \big(E_d / \max_{u \le d} E_u - 1\big)`$ | the worst peak-to-trough loss |
 | Calmar ratio | $`\mathrm{CAGR} / \lvert \mathrm{max\ drawdown}\rvert`$ | growth per unit of worst loss |
 | Turnover | mean of $`\tau_t`$ after the first trade; annual one-way = $`6 \times`$ that mean | how much trading the strategy needs |
-| Information ratio vs SPY | $`\sqrt{12}\,\bar a / \operatorname{sd}(a)`$, $`a_m = R_m - R^{\mathrm{SPY}}_m`$ | consistency of beating the index (Grinold and Kahn 2000) |
-| Beta vs SPY | $`\operatorname{Cov}(R, R^{\mathrm{SPY}}) / \operatorname{Var}(R^{\mathrm{SPY}})`$, monthly | market exposure |
+| Information ratio vs SPY | $`\sqrt{12}\,\bar a / \mathrm{sd}(a)`$, $`a_m = R_m - R^{\mathrm{SPY}}_m`$ | consistency of beating the index (Grinold and Kahn 2000) |
+| Beta vs SPY | $`\mathrm{Cov}(R, R^{\mathrm{SPY}}) / \mathrm{Var}(R^{\mathrm{SPY}})`$, monthly | market exposure |
 | Months beating SPY | share of months with $`R_m > R^{\mathrm{SPY}}_m`$ | how often it wins |
 | Worst month, 2020 and 2022 returns | from the monthly series | behaviour in the COVID-19 crash and the 2022 bear market |
 
@@ -328,8 +328,8 @@ For the account ($`E_d`$ = account value on day $`d`$, $`r_d`$ = daily return, $
 <summary><b>▸ Formulas</b>: the same measures for the research book</summary>
 
 For the research book (monthly net returns $`R_1,\dots,R_M`$): annual return $`\big(\prod_m (1 + R_m)\big)^{12/M} - 1`$,
-volatility $`\sqrt{12}\,\operatorname{sd}(R)`$, Sharpe $`\sqrt{12}\,\bar R / \operatorname{sd}(R)`$ and Sortino
-$`\sqrt{12}\,\bar R / \sqrt{\operatorname{mean}_m \min(R_m, 0)^2}`$ with **no** risk-free rate (a long-short book is
+volatility $`\sqrt{12}\,\mathrm{sd}(R)`$, Sharpe $`\sqrt{12}\,\bar R / \mathrm{sd}(R)`$ and Sortino
+$`\sqrt{12}\,\bar R / \sqrt{\mathrm{mean}_m \min(R_m, 0)^2}`$ with **no** risk-free rate (a long-short book is
 self-financing), maximum drawdown, and turnover = mean of (traded long + traded short) / 2.
 
 In the Sortino ratio's downside deviation every period counts, the gaining ones as zero, so it is the average squared
@@ -362,7 +362,7 @@ size on SMB, momentum on Mom, quality on RMW), with a Newey-West t-statistic (3 
 <summary><b>▸ Formulas</b>: the Newey-West variance</summary>
 
 ```math
-\widehat{\operatorname{Var}}(\hat b) = (X^\top X)^{-1}\Big[\hat\Gamma_0 + \sum_{L=1}^{3}\Big(1 - \frac{L}{4}\Big)\big(\hat\Gamma_L + \hat\Gamma_L^\top\big)\Big](X^\top X)^{-1},
+\widehat{\mathrm{Var}}(\hat b) = (X^\top X)^{-1}\Big[\hat\Gamma_0 + \sum_{L=1}^{3}\Big(1 - \frac{L}{4}\Big)\big(\hat\Gamma_L + \hat\Gamma_L^\top\big)\Big](X^\top X)^{-1},
 \qquad \hat\Gamma_L = \sum_t (x_t e_t)(x_{t-L}\,e_{t-L})^\top
 ```
 
@@ -383,8 +383,8 @@ RSP, adding back RSP's annual fee $`f`$.
 <summary><b>▸ Formulas</b>: the yearly gap and its tracking error</summary>
 
 ```math
-g = 252 \cdot \operatorname{mean}_d\Big(r^{\mathrm{replica}}_d - \big[(1 + r^{\mathrm{RSP}}_d)(1 + f_d/252) - 1\big]\Big),
-\qquad \mathrm{TE} = \sqrt{252}\;\operatorname{sd}_d(\cdot)
+g = 252 \cdot \mathrm{mean}_d\Big(r^{\mathrm{replica}}_d - \big[(1 + r^{\mathrm{RSP}}_d)(1 + f_d/252) - 1\big]\Big),
+\qquad \mathrm{TE} = \sqrt{252}\;\mathrm{sd}_d(\cdot)
 ```
 
 $`g`$ is the yearly gap and TE its tracking error.
@@ -446,9 +446,9 @@ A candidate is judged by its **rank information coefficient**, the Spearman corr
 scores and the realized returns, computed month by month and then averaged:
 
 ```math
-\mathrm{IC}_m = \operatorname{corr}\Big(\operatorname{rank}(s_{\cdot m}),\ \operatorname{rank}(r_{\cdot, m+1})\Big),
+\mathrm{IC}_m = \mathrm{corr}\Big(\mathrm{rank}(s_{\cdot m}),\ \mathrm{rank}(r_{\cdot, m+1})\Big),
 \qquad \overline{\mathrm{IC}} = \frac{1}{M}\sum_{m=1}^{M}\mathrm{IC}_m,
-\qquad \mathrm{SE} = \frac{\operatorname{sd}(\mathrm{IC}_1, \dots, \mathrm{IC}_M)}{\sqrt{M}}
+\qquad \mathrm{SE} = \frac{\mathrm{sd}(\mathrm{IC}_1, \dots, \mathrm{IC}_M)}{\sqrt{M}}
 ```
 
 over the $`M = 36`$ validation months of the three folds (months with fewer than 20 stocks are skipped).
@@ -463,7 +463,7 @@ over the $`M = 36`$ validation months of the three folds (months with fewer than
 Each candidate can weight the past equally or with a **36-month half-life**:
 
 ```math
-w_s = \frac{0.5^{(s_{\max} - s)/h}}{\operatorname{mean}\big(0.5^{(s_{\max} - s')/h}\big)}, \qquad h \in \{36 \text{ months},\ \infty\}
+w_s = \frac{0.5^{(s_{\max} - s)/h}}{\mathrm{mean}\big(0.5^{(s_{\max} - s')/h}\big)}, \qquad h \in \{36 \text{ months},\ \infty\}
 ```
 
 (normalized to mean 1 over the training rows). A row from three years ago then counts half as much as last month.
@@ -484,7 +484,7 @@ re-tune's winner**, so a change of settings reflects the data and not which cand
   Tibshirani and Friedman 2009, §7.10): among candidates within one standard error of the best, take the *simplest*:
 
   ```math
-  c^{*} = \underset{c\ :\ \overline{\mathrm{IC}}_c\ \ge\ \overline{\mathrm{IC}}_{\mathrm{best}} - \mathrm{SE}_{\mathrm{best}}}{\arg\min}\ \operatorname{complexity}(c)
+  c^{*} = \underset{c\ :\ \overline{\mathrm{IC}}_c\ \ge\ \overline{\mathrm{IC}}_{\mathrm{best}} - \mathrm{SE}_{\mathrm{best}}}{\arg\min}\ \mathrm{complexity}(c)
   ```
 
   Each model defines "simpler" (section 5). The best validation score among many tries is biased upwards (a winner's
@@ -544,7 +544,7 @@ further step costs only $`O(25^2)`$, however many stock-months there are.
   ```math
   \rho_j = c_j - \sum_{k \neq j} G_{jk}\, b_k, \qquad
   b_j \leftarrow \frac{S(\rho_j,\ \alpha)}{G_{jj}}, \qquad
-  S(\rho, \alpha) = \operatorname{sign}(\rho)\,\max\big(\lvert\rho\rvert - \alpha,\ 0\big)
+  S(\rho, \alpha) = \mathrm{sign}(\rho)\,\max\big(\lvert\rho\rvert - \alpha,\ 0\big)
   ```
 
   A sweep updates the 25 weights in turn; the path stops when a whole sweep changes no weight by $`10^{-7}`$ or more,
@@ -591,7 +591,7 @@ matter only after another has answered, for example momentum mattering more amon
 
 ```math
 \hat f(x) = \frac{1}{B}\sum_{b=1}^{B} T_b(x), \qquad
-\operatorname{Var}\big(\hat f(x)\big) = \rho\,\sigma^2 + \frac{1 - \rho}{B}\,\sigma^2
+\mathrm{Var}\big(\hat f(x)\big) = \rho\,\sigma^2 + \frac{1 - \rho}{B}\,\sigma^2
 ```
 
 Averaging $`B`$ trees, each with variance $`\sigma^2`$ and pairwise correlation $`\rho`$, shrinks the second term
@@ -695,9 +695,9 @@ over seeds.
 
 ```math
 h^{(0)} = x \in [0,1]^{25}, \qquad
-h^{(\ell)} = \operatorname{Dropout}_p\!\Big(\operatorname{SiLU}\big(W_\ell\,h^{(\ell-1)} + b_\ell\big)\Big), \qquad
+h^{(\ell)} = \mathrm{Dropout}_p\!\Big(\mathrm{SiLU}\big(W_\ell\,h^{(\ell-1)} + b_\ell\big)\Big), \qquad
 \hat s(x) = w^\top h^{(L)} + b_0, \qquad
-\operatorname{SiLU}(u) = \frac{u}{1 + e^{-u}}
+\mathrm{SiLU}(u) = \frac{u}{1 + e^{-u}}
 ```
 
 Hidden layers: (32), (64, 32) or (128, 64). SiLU is a smooth version of the ReLU unit (Hendrycks and Gimpel 2016;
@@ -728,7 +728,7 @@ with learning rate $`\eta`$ = 0.001 or 0.0003 and $`g_k`$ the gradient of $`\mat
 2. *Train for real.* Retrain on the whole window for
 
    ```math
-   E_2 = \max\Big(3,\ \operatorname{round}\big(E^{*} \cdot n_1 / n\big)\Big)
+   E_2 = \max\Big(3,\ \mathrm{round}\big(E^{*} \cdot n_1 / n\big)\Big)
    ```
 
    epochs ($`n_1`$ = rows in stage 1, $`n`$ = all rows), which keeps stage 1's number of optimizer steps, from three
@@ -743,7 +743,7 @@ validation months:
 
 ```math
 \Delta = \frac{1}{M}\sum_m \big(\mathrm{IC}^{\mathrm{start}}_m - \mathrm{IC}^{\mathrm{net}}_m\big), \qquad
-\mathrm{SE}_{\mathrm{paired}} = \frac{\operatorname{sd}\big(\mathrm{IC}^{\mathrm{start}} - \mathrm{IC}^{\mathrm{net}}\big)}{\sqrt{M}}
+\mathrm{SE}_{\mathrm{paired}} = \frac{\mathrm{sd}\big(\mathrm{IC}^{\mathrm{start}} - \mathrm{IC}^{\mathrm{net}}\big)}{\sqrt{M}}
 ```
 
 If $`\Delta > \mathrm{SE}_{\mathrm{paired}}`$ the model holds the baseline composite until the next re-tune (12 months
@@ -755,13 +755,13 @@ later), and the chosen network is scored again then.
 <summary><b>▸ Formulas</b>: the seed-dispersion measure</summary>
 
 ```math
-D_t = \frac{\operatorname{mean}_i\ \operatorname{sd}_{\mathrm{seeds}}\big(\hat s^{(1)}_{it}, \hat s^{(2)}_{it}, \hat s^{(3)}_{it}\big)}{\operatorname{sd}_i\big(\bar s_{it}\big)}
+D_t = \frac{\mathrm{mean}_i\ \mathrm{sd}_{\mathrm{seeds}}\big(\hat s^{(1)}_{it}, \hat s^{(2)}_{it}, \hat s^{(3)}_{it}\big)}{\mathrm{sd}_i\big(\bar s_{it}\big)}
 ```
 
 </details>
 
 Low means the three networks agree, not that they are right. Its own importance measure is the input gradient,
-$`I_j = \operatorname{mean}_{\mathrm{nets}}\ \operatorname{mean}_i \lvert \partial \hat s(x_i) / \partial x_{ij} \rvert`$,
+$`I_j = \mathrm{mean}_{\mathrm{nets}}\ \mathrm{mean}_i \lvert \partial \hat s(x_i) / \partial x_{ij} \rvert`$,
 on a sample of the latest training year.
 
 > **Why it is here.** Gu, Kelly and Xiu (2020) found shallow neural networks among the best predictors of US stock
@@ -848,7 +848,7 @@ scored, and averaged:
 
 ```math
 s^{\mathrm{blend}}_{it} = \frac{1}{3}\sum_{m\, \in\, \{\mathrm{linear},\ \mathrm{forest},\ \mathrm{mlp}\}}
-\frac{\operatorname{rank}_t\big(s^{m}_{it}\big)}{N^{\cap}_t}
+\frac{\mathrm{rank}_t\big(s^{m}_{it}\big)}{N^{\cap}_t}
 ```
 
 Ranks put the three models on one scale (their raw scores have different units).
@@ -994,7 +994,7 @@ F = \frac{\frac{1}{K-1}\sum_k w_k\,(\bar d_k - \bar d_w)^2}{1 + \frac{2(K-2)}{K^
 For the p-value, the series is rotated by every $`s = 0, \dots, T-1`$ months with the regime labels held fixed:
 
 ```math
-p = \frac{1}{T}\ \#\Big\{\, s \in \{0, \dots, T-1\} : F\big(\operatorname{roll}(d, s)\big) \ge F(d) \,\Big\}
+p = \frac{1}{T}\ \#\Big\{\, s \in \{0, \dots, T-1\} : F\big(\mathrm{roll}(d, s)\big) \ge F(d) \,\Big\}
 ```
 
 Such a p-value can never be below $`1/T`$, so a Holm family of $`m`$ regime tests can only reach 0.05 if
@@ -1046,7 +1046,7 @@ Two families of Monte Carlo simulations (1,000 each) show how much luck is in th
   12-month blocks (a circular block bootstrap).
 
 In each simulation every model gets the **same random draws**, so "A beat B in 63% of simulations" is a fair, paired
-comparison. The summary gives the mean, its standard error ($`\operatorname{sd}/\sqrt{N}`$), the 5th, 50th and 95th
+comparison. The summary gives the mean, its standard error ($`\mathrm{sd}/\sqrt{N}`$), the 5th, 50th and 95th
 percentiles, the share of simulations that lose money and the share beating SPY and the baseline. Every simulated
 account also records its Sharpe and Sortino ratios.
 
@@ -1073,7 +1073,7 @@ tried? These statistics are report-only and exploratory: they form no Holm famil
 
 **The series.** Monthly returns: each account in excess of the T-bill rate of the same month,
 $`x_m = R_m - r_{f,m}`$ with $`r_{f,m} = \prod_{d \in m}(1 + r_{f,d}) - 1`$, and each research book's net return (no
-risk-free rate). With $`\mu = \operatorname{mean}(x)`$, $`g = \operatorname{mean}(x^2)`$ and $`\sigma^2 = g - \mu^2`$,
+risk-free rate). With $`\mu = \mathrm{mean}(x)`$, $`g = \mathrm{mean}(x^2)`$ and $`\sigma^2 = g - \mu^2`$,
 the monthly Sharpe ratio is $`\widehat{SR} = \mu / \sigma`$, shown annualized as $`\sqrt{12}\,\widehat{SR}`$ (Lo 2002).
 
 **Its uncertainty (delta method).** $`\widehat{SR}`$ is a smooth function of the two averages $`(\mu, g)`$, so its
