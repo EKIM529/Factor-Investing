@@ -3,6 +3,8 @@ from __future__ import annotations
 import itertools
 import math
 import warnings
+import zipfile
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,6 +23,71 @@ FF_FACTORS = ("Mkt-RF", "SMB", "HML", "RMW", "CMA", "Mom")
 HEAD_TO_HEAD_NOTE = "exploratory head-to-head: variant vs its base model; raw p only, no Holm"
 GAP_LABEL = ("estimated survivorship gap: universe replica minus RSP before its fee; it also contains companies "
              "missing from the data and index-change timing")
+
+
+class ArenaRefused(ValueError):
+    pass
+
+
+RESERVED_NAMES = ("blend", "value", "size", "momentum", "quality", "classic4", "baseline_present", "equal_weight",
+                  "spy", "rsp", "rsp_replica")
+
+
+def empty_runs(runs: dict) -> list[str]:
+    out = []
+    for n, r in runs.items():
+        p = r["preds"]
+        if not len(p) or "score" not in p or "date" not in p or not pd.to_datetime(p["date"]).notna().any():
+            out.append(f"{n} has no scores at all: its predictions.csv.gz is empty or damaged; re-run "
+                       f"that racer")
+    return out
+
+
+def unscored_months(runs: dict) -> list[str]:
+    out = empty_runs(runs)
+    for n, r in runs.items():
+        p = r["preds"]
+        if not len(p) or "score" not in p or "date" not in p:
+            continue
+        scored = pd.Series(np.isfinite(pd.to_numeric(p["score"], errors="coerce").to_numpy(dtype=float)),
+                           index=pd.DatetimeIndex(pd.to_datetime(p["date"]))).groupby(level=0).any()
+        bad = [d for d, ok in scored.items() if not ok]
+        if bad:
+            k = len(bad) - 1
+            more = f" and {k} more month{'s' if k > 1 else ''}" if k else ""
+            out.append(f"{n} gave no score at all on {pd.Timestamp(bad[0]).date()}{more}: its predictions.csv.gz is "
+                       f"damaged or incomplete; re-run that racer")
+    return out
+
+
+def check_race_inputs(a: SimpleNamespace) -> None:
+    if len(a.dates) < 2:
+        when = pd.Timestamp(a.dates[0]).date() if len(a.dates) else "none"
+        raise ArenaRefused(f"the race has only one decision month ({when}): the arena needs at least two decisions "
+                           "(one finished month)")
+    months = set(pd.DatetimeIndex(a.panel["date"].unique()))
+    off = [d for d in a.dates if pd.Timestamp(d) not in months]
+    if off:
+        raise ArenaRefused(f"{len(off)} of the racers' {len(a.dates)} decision dates are not months of the loaded "
+                           f"panel (first: {pd.Timestamp(off[0]).date()}): these runs were made on another data "
+                           "build; re-run the racers on the current data")
+    clash = [n for n in a.runs if n in RESERVED_NAMES]
+    if clash:
+        raise ArenaRefused("a racer may not be named like a yardstick or the blend: " + ", ".join(clash)
+                           + "; rename the racer's folder")
+    bad = unscored_months(a.runs)
+    if bad:
+        raise ArenaRefused("the arena refuses to compare these runs: " + "; ".join(bad))
+
+
+def check_blend(a: SimpleNamespace) -> None:
+    if not a.blend_ok:
+        return
+    have = set(pd.DatetimeIndex(a.preds["blend"]["date"].unique()))
+    hole = [d for d in a.dates if pd.Timestamp(d) not in have]
+    if hole:
+        raise ArenaRefused(f"blend: no stock was scored by every member on {pd.Timestamp(hole[0]).date()}: the blend "
+                           "cannot be traded that month")
 
 
 def make_blend(preds: dict[str, pd.DataFrame], members) -> pd.DataFrame:
@@ -77,7 +144,7 @@ def load_french(folder: Path) -> tuple[pd.DataFrame, list[str]]:
             continue
         try:
             tables.append(factors.read_french_csv(security.read_zip_member(path.read_bytes(), r"(?i).*\.csv")))
-        except (ValueError, security.UnsafeInput, OSError) as e:
+        except (ValueError, security.UnsafeInput, OSError, zipfile.BadZipFile, zlib.error, EOFError) as e:
             notes.append(f"unreadable {fname}: {e}")
     french = pd.concat(tables, axis=1, join="inner") if tables else pd.DataFrame()
     return french, notes
@@ -125,13 +192,32 @@ def ewc_bound(mean: float, t: float, nu: int, side: str) -> dict:
     return out
 
 
+def join_note(note: str, more: str) -> str:
+    return f"{note}; {more}" if note else more
+
+
+def no_p_reason(racer: str, versus: str, d: np.ndarray, idle: dict | None = None) -> str:
+    for name in (racer, versus):
+        if idle and name in idle:
+            return f"not available: {idle[name]}"
+    d = np.asarray(d, dtype=float)
+    d = d[np.isfinite(d)]
+    if d.size < 12:
+        return f"not available: {d.size} months in the test's window; a test needs at least 12"
+    if np.ptp(d) == 0 or np.all(np.abs(d) < 1e-12):
+        return f"not available: {racer} and {versus} earned the same every month (nothing to test)"
+    return "not available: the test statistic is undefined"
+
+
 def diff_row(family, racer, versus, book, a: pd.Series, b: pd.Series, side="two-sided", note="",
-             owns: dict | None = None) -> dict:
+             owns: dict | None = None, idle: dict | None = None) -> dict:
     d = (a - b.reindex(a.index)).dropna()
     if owns is not None:
         d = regimes.own_window(d, racer, versus, owns)
     r = stats.mean_test(d.to_numpy(), side=side)
     two = stats.mean_test(d.to_numpy(), side="two-sided")
+    if not np.isfinite(r["p"]):
+        note = join_note(note, no_p_reason(racer, versus, d.to_numpy(), idle))
     return {"family": family, "racer": racer, "versus": versus, "book": book, "side": side, "mean": r["mean"],
             "t": r["t"], "p": r["p"], "p_two_sided": two["p"], "months": r["months"],
             "first_month": str(d.index.min().date()) if len(d) else "", **ewc_bound(r["mean"], r["t"], r["nu"], side),
@@ -144,14 +230,14 @@ def missing_row(family, racer, versus, book, note, side="two-sided") -> dict:
             "bound_lo": math.nan, "bound_hi": math.nan, "mde": math.nan, "note": note}
 
 
-def head_to_head_rows(names, monthly: dict, book_m: dict, owns: dict) -> list[dict]:
+def head_to_head_rows(names, monthly: dict, book_m: dict, owns: dict, idle: dict | None = None) -> list[dict]:
     rows = []
     for n, base in VARIANT_OF.items():
         if n in names and base in names:
             for book, ser in (("account", monthly), ("research", book_m)):
                 if n in ser and base in ser:
                     rows.append(diff_row("exploratory", n, base, book, ser[n], ser[base], note=HEAD_TO_HEAD_NOTE,
-                                         owns=owns))
+                                         owns=owns, idle=idle))
     return rows
 
 
@@ -177,7 +263,7 @@ def verdict(row) -> str:
     short = _is_short(row.get("family"), row.get("months"), row.get("p"))
     flag = row.get("significant")
     if (flag is True or (isinstance(flag, np.bool_) and bool(flag))) and not short \
-            and row.get("family") in HOLM_FAMILIES + PREREGISTERED \
+            and row.get("family") in HOLM_FAMILIES \
             and (p is None or (np.isfinite(float(p)) and float(p) < 0.05)):
         return "significant"
     if p is None or not np.isfinite(float(p)):
@@ -187,9 +273,16 @@ def verdict(row) -> str:
     return "not shown at 5% (an effect up to the bound remains possible)"
 
 
-HOLM_FAMILIES = ("vs_baseline", "vs_classic4", "blend_vs_members", "regime_confirmatory", "ff_alpha")
-PREREGISTERED = ("primary", "primary_regime")
-EWC_FAMILIES = ("primary", "vs_baseline", "vs_classic4", "blend_vs_members", "ff_alpha")
+MAIN_FAMILIES = ("vs_baseline", "vs_spy")
+HOLM_FAMILIES = MAIN_FAMILIES + ("regime_confirmatory", "ff_alpha")
+EWC_FAMILIES = MAIN_FAMILIES + ("ff_alpha",)
+MAIN_CAVEAT = ("pre-registered before any real-data run, but after the race period was known; "
+               "the one-sided p is the test, the two-sided p is for reference only")
+SHOWN_NOTE = ("shown beside the main question, not part of it: raw one-sided p only, no Holm, "
+              "no verdict")
+WINDOWS_WORDING = "windows pre-specified on known events (chosen after the fact)"
+TEST_COLUMNS = ("family", "racer", "versus", "book", "side", "mean", "t", "p", "p_two_sided", "months", "first_month",
+                "bound_lo", "bound_hi", "mde", "note", "p_holm", "significant", "verdict")
 MIN_NU = 4
 SHORT_NOTE = "fewer than 32 months (EWC nu < 4): too little evidence to call it significant; numbers kept for reference"
 SHORT_VERDICT = "too few months to call significant (fewer than 32)"
@@ -208,30 +301,72 @@ def too_short(tests: pd.DataFrame) -> pd.Series:
                      index=tests.index, dtype=bool)
 
 
+def unreachable_families(tests: pd.DataFrame, floors: dict | None, level: float = 0.05) -> dict[str, str]:
+    out = {}
+    if not len(tests):
+        return out
+    for fam, floor in (floors or {}).items():
+        if fam not in HOLM_FAMILIES or not floor:
+            continue
+        p = pd.to_numeric(tests.loc[tests["family"] == fam, "p"], errors="coerce").to_numpy(dtype=float)
+        m = int(np.isfinite(p).sum())
+        if m and m * floor >= level - 1e-12:
+            most = int(np.ceil((level - 1e-12) / floor)) - 1
+            out[fam] = (f"{m} regime test(s) whose p cannot fall below 1/T = {floor:.4f} can never reach an adjusted "
+                        f"{level:g} (at most {most} could); the raw p is kept for reference")
+    return out
+
+
 def adjust(tests: pd.DataFrame, floors: dict) -> pd.DataFrame:
     tests = tests.reset_index(drop=True)
+    if not len(tests):
+        return tests
     tests["p_holm"] = np.nan
-    fam = tests["family"].isin(HOLM_FAMILIES)
+    blocked = unreachable_families(tests, floors)
+    fam = tests["family"].isin(HOLM_FAMILIES) & ~tests["family"].isin(list(blocked))
     if fam.any():
         tests.loc[fam, "p_holm"] = stats.holm_by_family(tests.loc[fam], floors=floors).to_numpy()
-    pre = tests["family"].isin(PREREGISTERED)
-    tests.loc[pre, "p_holm"] = tests.loc[pre, "p"]
     short = too_short(tests)
-    tests["significant"] = (tests["family"].isin(HOLM_FAMILIES + PREREGISTERED)
-                            & (tests["p_holm"] < 0.05) & ~short).astype(bool)
-    if short.any():
+    tests["significant"] = (tests["family"].isin(HOLM_FAMILIES) & (tests["p_holm"] < 0.05) & ~short).astype(bool)
+    if short.any() or blocked:
+        if "note" not in tests:
+            tests["note"] = ""
         tests["note"] = tests["note"].astype(object)
+    if short.any():
         tests.loc[short, "note"] = [f"{n}; {SHORT_NOTE}" if isinstance(n, str) and n else SHORT_NOTE
                                     for n in tests.loc[short, "note"]]
-    order = {f: i for i, f in enumerate(PREREGISTERED + HOLM_FAMILIES + ("exploratory",))}
+    for name, reason in blocked.items():
+        sel = tests["family"] == name
+        tests.loc[sel, "note"] = [join_note(n if isinstance(n, str) else "", f"not available: {reason}")
+                                  for n in tests.loc[sel, "note"]]
+    order = {f: i for i, f in enumerate(HOLM_FAMILIES + ("exploratory",))}
     tests["_o"] = tests["family"].map(order).fillna(len(order))
     return tests.sort_values("_o", kind="stable").drop(columns="_o").reset_index(drop=True)
+
+
+def pair_row(tests: pd.DataFrame, racer: str, versus: str, book: str = "account"):
+    if tests is None or not len(tests):
+        return None
+    sel = tests[(tests["racer"] == racer) & (tests["versus"] == versus) & (tests["book"] == book)
+                & ~tests["side"].astype(str).str.startswith("regimes:")]
+    return sel.iloc[0] if len(sel) else None
 
 
 def monthly_of_book(book: pd.DataFrame) -> pd.Series:
     if book is None or not len(book):
         return pd.Series(dtype=float)
     return pd.Series(book["net"].to_numpy(dtype=float), index=factors.month_end(book.index))
+
+
+def _interval_note(value, lo, hi, zero_inside, months, block: int) -> str:
+    if not np.isfinite(float(value)):
+        return "undefined: no usable month"
+    if not (np.isfinite(float(lo)) and np.isfinite(float(hi))):
+        return f"no interval: {int(months)} months, more than {int(block)} needed"
+    return "not distinguishable from zero" if bool(zero_inside) else ""
+
+
+ONE_MONTH_NOTE = "one scored month: no interval"
 
 
 def importance_comparison(runs: dict, level: float, block: int, draws: int, seed: int) -> pd.DataFrame:
@@ -246,14 +381,29 @@ def importance_comparison(runs: dict, level: float, block: int, draws: int, seed
                 continue
             tab = g.pivot_table(index="month", columns="item", values="value", aggfunc="mean").sort_index()
             drops[(n, lvl)] = tab
+            scored = int(len(tab.dropna(how="all")))
+            if scored < 2:
+                for item, value in tab.mean(axis=0).items():
+                    rows.append({"kind": "importance", "level": lvl, "racer": n, "other": "", "item": item,
+                                 "value": value, "lo": math.nan, "hi": math.nan, "months": scored,
+                                 "note": ONE_MONTH_NOTE})
+                continue
             iv = explain.mean_interval(tab, level=level, block=block, n_boot=draws, seed=seed)
             for item, x in iv.iterrows():
+                months = x.get("months", len(tab))
+                months = len(tab) if months is None or not np.isfinite(float(months)) else int(months)
                 rows.append({"kind": "importance", "level": lvl, "racer": n, "other": "", "item": item,
-                             "value": x["mean"], "lo": x["lo"], "hi": x["hi"], "months": len(tab),
-                             "note": "not distinguishable from zero" if x["zero_inside"] else ""})
+                             "value": x["mean"], "lo": x["lo"], "hi": x["hi"], "months": months,
+                             "note": _interval_note(x["mean"], x["lo"], x["hi"], x["zero_inside"], months, block)})
     for lvl in ("family", "feature"):
         names = sorted(n for (n, l) in drops if l == lvl)
         for a, b in itertools.combinations(names, 2):
+            common = len(drops[(a, lvl)].dropna(how="all").index.intersection(drops[(b, lvl)].dropna(how="all").index))
+            if common < 2:
+                rows.append({"kind": "agreement", "level": lvl, "racer": a, "other": b, "item": "spearman",
+                             "value": math.nan, "lo": math.nan, "hi": math.nan, "months": common,
+                             "note": ONE_MONTH_NOTE if common == 1 else "no common scored month: no interval"})
+                continue
             try:
                 with warnings.catch_warnings(), np.errstate(all="ignore"):
                     warnings.simplefilter("ignore")
@@ -266,7 +416,8 @@ def importance_comparison(runs: dict, level: float, block: int, draws: int, seed
             rows.append({"kind": "agreement", "level": lvl, "racer": a, "other": b, "item": "spearman",
                          "value": ag["spearman"], "lo": ag["lo"], "hi": ag["hi"], "months": ag["months"],
                          "note": ("undefined: a constant importance vector" if not np.isfinite(ag["spearman"]) else
-                                  "not distinguishable from zero" if ag["zero_inside"] else "")})
+                                  _interval_note(ag["spearman"], ag["lo"], ag["hi"], ag["zero_inside"],
+                                                 ag["months"], block))})
     top = {}
     for n, r in runs.items():
         im = r["importance"]
@@ -279,17 +430,16 @@ def importance_comparison(runs: dict, level: float, block: int, draws: int, seed
                                        "note"])
 
 
-PRIMARY_REGIME_WORDING = ("pre-specified on known events (windows chosen after the fact)")
-PRIMARY_CAVEAT = ("the one-sided p is the "
-                  "test, the two-sided p is for reference only")
-
-
-def primary_note(fin: dict, racer: str, versus: str, label: str | None) -> str:
+def main_note(fin: dict, racer: str, versus: str, label: str | None, judged: bool) -> str:
     from reports.model_report import pct_plain
     a, b = fin.get(racer, {}), fin.get(versus, {})
-    parts = ["pre-registered; " + PRIMARY_CAVEAT,
-             f"financial firms: {pct_plain(a.get('picks'))} of {racer}'s picks, {pct_plain(b.get('picks'))} of "
-             f"{versus}'s, {pct_plain(b.get('universe'))} of the universe"]
+    if versus == "spy":
+        shares = (f"financial firms: {pct_plain(a.get('picks'))} of {racer}'s picks, {pct_plain(a.get('universe'))} "
+                  "of the universe")
+    else:
+        shares = (f"financial firms: {pct_plain(a.get('picks'))} of {racer}'s picks, {pct_plain(b.get('picks'))} of "
+                  f"{versus}'s, {pct_plain(b.get('universe'))} of the universe")
+    parts = ["main question; " + MAIN_CAVEAT if judged else SHOWN_NOTE, shares]
     if label:
         parts.append(label)
     return "; ".join(parts)
@@ -307,6 +457,22 @@ def baseline_present(panel: pd.DataFrame, dates, directions: dict | None = None)
     with np.errstate(invalid="ignore", divide="ignore"):
         score = np.where(present.any(axis=1), (oriented * present).sum(axis=1) / present.sum(axis=1), 0.5)
     return pd.DataFrame({"date": rows["date"].to_numpy(), "ticker": rows["ticker"].to_numpy(), "score": score})
+
+
+def break_even_note(g: float, d: float, months: int) -> str:
+    if not months:
+        return "not available: no own-model month"
+    if not (np.isfinite(g) and np.isfinite(d)):
+        return ""
+    if g > 0 and d <= 0:
+        return "ahead before costs and trades less than the baseline: ahead at every cost"
+    if g <= 0 <= d:
+        return "behind before costs: no cost level puts it ahead"
+    if g == 0 and d < 0:
+        return "level with the baseline before costs and trades less: ahead at every cost above 0 bp"
+    if g < 0 and d < 0:
+        return f"behind before costs but trades less than the baseline: ahead only above about {1e4 * g / d:.0f} bp"
+    return ""
 
 
 def break_even_rows(open_adj, close_adj, preds, racer_names, top_q, min_names, capital, owns) -> list[dict]:
@@ -328,29 +494,33 @@ def break_even_rows(open_adj, close_adj, preds, racer_names, top_q, min_names, c
         out.append({"racer": n, "bps": "break-even vs baseline", "break_even_bps": 1e4 * g / d if ok else "n/a",
                     "gross_diff_0bps": g, "turnover_diff": d, "months": int(len(gross)),
                     "first_month": str(gross.index.min().date()) if len(gross) else "",
-                    "note": "report-only: no setting may change because of it"})
+                    "note": "report-only: no setting may change because of it",
+                    "break_even_note": break_even_note(g, d, int(len(gross)))})
     return out
 
 
+def relative_growth(curves: dict, n: str, owns: dict | None) -> tuple[list[float], list[float], bool]:
+    pts, g = [], []
+    for c in sorted({c for (_, c) in curves}):
+        if (n, c) not in curves or ("baseline", c) not in curves:
+            continue
+        ra, rb = metrics.monthly_returns(curves[(n, c)]), metrics.monthly_returns(curves[("baseline", c)])
+        if (1.0 + ra <= 0).any() or (1.0 + rb <= 0).any():
+            return pts, g, True
+        lr = (np.log1p(ra) - np.log1p(rb)).dropna()
+        lr = regimes.own_window(lr, n, "baseline", owns)
+        if len(lr):
+            pts.append(c)
+            g.append(float(lr.sum()))
+    return pts, g, False
+
+
 def compounded_break_even(curves: dict, racer_names, owns: dict | None) -> dict:
-    costs = sorted({c for (_, c) in curves})
     out = {}
     for n in racer_names:
         if n == "baseline":
             continue
-        pts, g, ruined = [], [], False
-        for c in costs:
-            if (n, c) not in curves or ("baseline", c) not in curves:
-                continue
-            ra, rb = metrics.monthly_returns(curves[(n, c)]), metrics.monthly_returns(curves[("baseline", c)])
-            if (1.0 + ra <= 0).any() or (1.0 + rb <= 0).any():
-                ruined = True
-                break
-            lr = (np.log1p(ra) - np.log1p(rb)).dropna()
-            lr = regimes.own_window(lr, n, "baseline", owns)
-            if len(lr):
-                pts.append(c)
-                g.append(float(lr.sum()))
+        pts, g, ruined = relative_growth(curves, n, owns)
         if ruined or not pts or g[0] <= 0:
             out[n] = "n/a"
             continue
@@ -362,8 +532,18 @@ def compounded_break_even(curves: dict, racer_names, owns: dict | None) -> dict:
     return out
 
 
+def compounded_note(curves: dict, n: str, owns: dict | None) -> str:
+    pts, g, ruined = relative_growth(curves, n, owns)
+    if ruined or len(pts) < 2 or g[0] > 0 or g[-1] <= 0:
+        return ""
+    return f"compounded: behind at {pts[0]:g} bp, ahead at {pts[-1]:g} bp (costs favour it)"
+
+
 def arena_inputs(runs: dict, data: dict, race_cfg: dict, profile: str, root: Path) -> SimpleNamespace:
     a = SimpleNamespace(runs=runs, data=data, race_cfg=race_cfg, profile=profile, root=root, notes=[])
+    empty = empty_runs(runs)
+    if empty:
+        raise ArenaRefused("the arena refuses to compare these runs: " + "; ".join(empty))
     a.panel = data["panel"].copy()
     a.panel["date"] = pd.to_datetime(a.panel["date"])
     prices = data["prices"]
@@ -377,7 +557,12 @@ def arena_inputs(runs: dict, data: dict, race_cfg: dict, profile: str, root: Pat
     a.min_names = int(race_cfg.get(profile, {}).get("min_names", a.port.get("min_names", 20))) if profile != "full" \
         else int(a.port.get("min_names", 20))
     a.capital, a.cost = float(race_cfg.get("capital", 1_000_000)), float(a.port.get("cost_bps_one_way", 10))
-    a.rf = metrics.rf_daily_from_irx(a.close_raw["^IRX"]) if "^IRX" in a.close_raw else None
+    irx = a.close_raw["^IRX"] if "^IRX" in a.close_raw else None
+    a.rf = metrics.rf_daily_from_irx(irx) if irx is not None and np.isfinite(pd.Series(irx, dtype=float)).any() \
+        else None
+    if a.rf is None:
+        a.notes.append("^IRX (T-bill rate) not in the data: every Sharpe and Sortino ratio is on raw returns, not in "
+                       "excess of the T-bill rate")
     if profile != "full":
         for r in runs.values():
             im = r["importance_monthly"]
@@ -434,9 +619,22 @@ def arena_race(a: SimpleNamespace) -> None:
     a.racer_names = list(a.runs) + (["blend"] if a.blend_ok else [])
     a.model_racers = [n for n in a.racer_names if n != "baseline"]
     owns = {n: own_from(r["log"]) for n, r in a.runs.items()}
+    a.never_own = [n for n in a.runs if n != "baseline" and owns[n] is None]
+    a.idle = {}
+    for n in a.never_own:
+        owns[n] = a.dates[-1]
+        a.idle[n] = f"{n} never traded a model of its own (it held the 4% start all race)"
+        a.notes.append(f"{a.idle[n]}: it is not judged; its account is the baseline's")
     if a.blend_ok:
         firsts = [owns.get(m) for m in a.members if owns.get(m) is not None]
         owns["blend"] = max(firsts) if firsts else None
+        idle_members = [m for m in a.members if m in a.never_own]
+        if idle_members:
+            owns["blend"] = a.dates[-1]
+            a.idle["blend"] = (f"the blend's member {idle_members[0]} never traded a model of its own (it held the 4% "
+                               "start all race)")
+            a.notes += [f"blend: its member {m} never traded a model of its own, so the blend has no own-model month"
+                        for m in idle_members]
     owns["baseline"] = a.dates[0]
     a.owns = {k: v for k, v in owns.items() if v is not None}
     a.label = survivorship_label(a.data.get("coverage"))
@@ -445,8 +643,25 @@ def arena_race(a: SimpleNamespace) -> None:
     a.book_m = {n: monthly_of_book(b) for n, b in a.books.items()}
 
 
+def leaderboard_row(a: SimpleNamespace, n: str, kind: str, card: dict) -> dict:
+    c4 = (a.monthly[n] - a.monthly["classic4"].reindex(a.monthly[n].index)).dropna()
+    c4 = regimes.own_window(c4, n, "classic4", a.owns)
+    t4 = stats.mean_test(c4.to_numpy())
+    fs = a.fin.get(n, {})
+    return {"name": n, "kind": kind, **{k: card[k] for k in metrics.STEP9}, **{k: card[k] for k in metrics.BOOK_KEYS},
+            "final_value": card["final_value"], "calmar": card["calmar"], "total_costs": card["total_costs"],
+            "sortino": card["sortino"], "book_sortino": card["book_sortino"],
+            "annual_one_way_turnover": card["annual_one_way_turnover"],
+            "share_months_beat_spy": card["share_months_beat_spy"],
+            "information_ratio": card["information_ratio"], "beta_vs_spy": card["beta_vs_spy"],
+            "worst_month": card["worst_month"], "return_2020": card["return_2020"],
+            "return_2022": card["return_2022"], "vs_baseline_mean": card["vs_baseline_mean"],
+            "vs_baseline_p": card["vs_baseline_p"], "vs_classic4_mean": t4["mean"], "vs_classic4_p": t4["p"],
+            "financial_share_picks": fs.get("picks"), "financial_share_universe": fs.get("universe")}
+
+
 def arena_leaderboard(a: SimpleNamespace) -> None:
-    accounts, trades, books, monthly, fin = a.accounts, a.trades, a.books, a.monthly, a.fin
+    accounts, trades, books = a.accounts, a.trades, a.books
     lb = []
     for n in a.racer_names + ["baseline", *CLASSIC_BOOKS, "equal_weight", "spy", "rsp", "rsp_replica"]:
         if n in a.curves_bh or n == "rsp_replica":
@@ -459,65 +674,61 @@ def arena_leaderboard(a: SimpleNamespace) -> None:
             continue
         if any(r["name"] == n for r in lb):
             continue
-        c4 = (monthly[n] - monthly["classic4"].reindex(monthly[n].index)).dropna()
-        c4 = regimes.own_window(c4, n, "classic4", a.owns)
-        t4 = stats.mean_test(c4.to_numpy())
         kind = "racer" if n in a.runs else ("blend" if n == "blend" else "yardstick")
-        fs = fin.get(n, {})
-        lb.append({"name": n, "kind": kind, **{k: card[k] for k in metrics.STEP9}, **{k: card[k] for k in metrics.BOOK_KEYS},
-                   "final_value": card["final_value"], "calmar": card["calmar"], "total_costs": card["total_costs"],
-                   "sortino": card["sortino"], "book_sortino": card["book_sortino"],
-                   "annual_one_way_turnover": card["annual_one_way_turnover"],
-                   "share_months_beat_spy": card["share_months_beat_spy"],
-                   "information_ratio": card["information_ratio"], "beta_vs_spy": card["beta_vs_spy"],
-                   "worst_month": card["worst_month"], "return_2020": card["return_2020"],
-                   "return_2022": card["return_2022"], "vs_baseline_mean": card["vs_baseline_mean"],
-                   "vs_baseline_p": card["vs_baseline_p"], "vs_classic4_mean": t4["mean"], "vs_classic4_p": t4["p"],
-                   "financial_share_picks": fs.get("picks"), "financial_share_universe": fs.get("universe")})
+        lb.append(leaderboard_row(a, n, kind, card))
     if "baseline_present" in accounts:
         card = metrics.scorecard(accounts["baseline_present"], trades["baseline_present"], a.spy_eq, a.rf,
                                  books["baseline_present"], accounts["baseline"])
-        fs = fin.get("baseline_present", {})
-        lb.append({"name": "baseline_present", "kind": "exploratory yardstick",
-                   **{k: card[k] for k in metrics.STEP9}, **{k: card[k] for k in metrics.BOOK_KEYS},
-                   "final_value": card["final_value"], "sortino": card["sortino"], "book_sortino": card["book_sortino"],
-                   "financial_share_picks": fs.get("picks"),
-                   "financial_share_universe": fs.get("universe")})
+        lb.append(leaderboard_row(a, "baseline_present", "exploratory yardstick", card))
     a.leaderboard = pd.DataFrame(lb)
     a.leaderboard["universe_label"] = a.label or ""
 
 
+RESEARCH_NOTE = "research book vs baseline: reference only, not judged"
+CLASSIC4_NOTE = "vs classic4: shown, not judged (the main question names the baseline and SPY)"
+MEMBER_NOTE = "blend vs its member: shown, not judged (the blend is outside the main question)"
+
+
 def arena_comparisons(a: SimpleNamespace) -> None:
-    rows, monthly, book_m, owns, fin = [], a.monthly, a.book_m, a.owns, a.fin
-    pt = a.race_cfg.get("primary_test", {})
-    pr, pv, pb = pt.get("racer"), pt.get("versus"), pt.get("book", "account")
-    series = monthly if pb == "account" else book_m
-    if pr in series and pv in series:
-        rows.append(diff_row("primary", pr, pv, pb, series[pr], series[pv], pt.get("side", "greater"),
-                             primary_note(fin, pr, pv, a.label), owns))
-    else:
-        rows.append(missing_row("primary", pr, pv, pb, primary_note(fin, pr, pv, a.label)
-                                + f"; not available: {pr} or {pv} not raced", pt.get("side", "greater")))
+    rows, monthly, book_m, owns, fin, idle = [], a.monthly, a.book_m, a.owns, a.fin, a.idle
+    versus = list((a.race_cfg.get("main_test") or {}).get("versus") or metrics.MAIN_YARDSTICKS)
+    for y in versus:
+        for n in a.model_racers:
+            judged = n != "blend"
+            fam = f"vs_{y}" if judged else "exploratory"
+            note = main_note(fin, n, y, a.label, judged)
+            if y in monthly and len(monthly[y]):
+                rows.append(diff_row(fam, n, y, "account", monthly[n], monthly[y], "greater", note, owns, idle))
+            else:
+                rows.append(missing_row(fam, n, y, "account", join_note(
+                    note, f"not available: no {y.upper()} prices in the data"), "greater"))
+    for n in a.model_racers:
+        rows.append(diff_row("exploratory", n, "baseline", "research", book_m[n], book_m["baseline"],
+                             note=RESEARCH_NOTE, owns=owns, idle=idle))
     for n in a.model_racers:
         for book, ser in (("account", monthly), ("research", book_m)):
-            rows.append(diff_row("vs_baseline", n, "baseline", book, ser[n], ser["baseline"], owns=owns))
-            rows.append(diff_row("vs_classic4", n, "classic4", book, ser[n], ser["classic4"], owns=owns))
+            rows.append(diff_row("exploratory", n, "classic4", book, ser[n], ser["classic4"], note=CLASSIC4_NOTE,
+                                 owns=owns, idle=idle))
     if a.blend_ok:
         for m in a.members:
+            if m == "baseline":
+                continue
             for book, ser in (("account", monthly), ("research", book_m)):
-                rows.append(diff_row("blend_vs_members", "blend", m, book, ser["blend"], ser[m], "greater", owns=owns))
+                rows.append(diff_row("exploratory", "blend", m, book, ser["blend"], ser[m], "greater", MEMBER_NOTE,
+                                     owns, idle))
     for n in a.model_racers:
         rows.append(diff_row("exploratory", n, "baseline_present", "account", monthly[n], monthly["baseline_present"],
                              note="exploratory yardstick baseline_present; raw p only",
-                             owns=owns))
+                             owns=owns, idle=idle))
     if a.ex_fin:
         rows.append(diff_row("exploratory", "blend", "baseline ex-financials", "account",
                              metrics.monthly_returns(a.ex_fin["blend"]), metrics.monthly_returns(a.ex_fin["baseline"]),
                              note="blend vs baseline, financial firms excluded from both; raw p only",
-                             owns={"blend": owns.get("blend"), "baseline ex-financials": a.dates[0]}))
-    rows += head_to_head_rows(a.model_racers, monthly, book_m, owns)
+                             owns={"blend": owns.get("blend"), "baseline ex-financials": a.dates[0]}, idle=idle))
+    rows += head_to_head_rows(a.model_racers, monthly, book_m, owns, idle)
     french, fnotes = load_french(data_folder(a.profile, a.root) / "cache" / "french")
-    rows += ff_alphas({n: book_m[n] for n in a.model_racers}, french, fnotes, owns)
+    for row in ff_alphas({n: book_m[n] for n in a.model_racers}, french, fnotes, owns):
+        rows.append(row | {"family": "exploratory"} if row["racer"] == "blend" else row)
     a.ff = factors.ff_check({c: book_m[c] for c in CLASSIC_BOOKS if len(book_m[c])}, french)
     if fnotes:
         a.ff["note"] = ["; ".join([x] + fnotes) if x else "; ".join(fnotes) for x in a.ff["note"]]
@@ -528,6 +739,8 @@ def arena_regimes(a: SimpleNamespace) -> None:
     rows, monthly, book_m, owns = a.rows, a.monthly, a.book_m, a.owns
     spy_close = a.close_raw["SPY"] if "SPY" in a.close_raw else a.close_adj["SPY"] if "SPY" in a.close_adj else None
     vix = a.close_raw["^VIX"] if "^VIX" in a.close_raw else None
+    if spy_close is not None and (vix is None or not np.isfinite(pd.Series(vix, dtype=float)).any()):
+        a.notes.append("^VIX not in the data: the stress label reads SPY's close only (no 'VIX at 30 or more' half)")
     pairs = regime_pairs(a.model_racers, monthly)
     reg_tables, conc_tables = [], []
     for book, ser in (("account", monthly), ("research", book_m)):
@@ -545,53 +758,66 @@ def arena_regimes(a: SimpleNamespace) -> None:
     a.floors = {}
     if len(reg):
         tests_reg = reg.drop_duplicates(["book", "model", "versus", "scheme"])
-        prt = a.race_cfg.get("primary_regime_test", {})
         fam_cfg = a.race_cfg.get("regime_family", {})
         conf_keys = {(m, fam_cfg.get("versus", "baseline"), fam_cfg.get("book", "account"), fam_cfg.get("scheme", "windows"))
                      for m in fam_cfg.get("racers", [])}
-        prim_key = (prt.get("racer"), prt.get("versus"), prt.get("book"), prt.get("scheme"))
+        no_p = f"not available: fewer than two regimes with at least {regimes.MIN_MONTHS} months"
         T = 0
         for _, x in tests_reg.iterrows():
             key = (x["model"], x["versus"], x["book"], x["scheme"])
             months = int(reg[(reg["book"] == x["book"]) & (reg["model"] == x["model"]) & (reg["versus"] == x["versus"])
                              & (reg["scheme"] == x["scheme"])]["months"].sum())
-            fam = "primary_regime" if key == prim_key else ("regime_confirmatory" if key in conf_keys else "exploratory")
+            fam = "regime_confirmatory" if key in conf_keys else "exploratory"
+            has_p = bool(np.isfinite(float(x["p_equal"])))
             if fam == "regime_confirmatory":
                 T = max(T, months)
-            if fam == "primary_regime":
-                st = tests_reg[(tests_reg["book"] == x["book"]) & (tests_reg["model"] == x["model"])
-                               & (tests_reg["versus"] == x["versus"]) & (tests_reg["scheme"] == "stress")]
-                stress_p = float(st["p_equal"].iloc[0]) if len(st) else math.nan
-                note = (f"{PRIMARY_REGIME_WORDING}; stress scheme p_equal (ex-ante) = "
-                        + ("n/a" if not np.isfinite(stress_p) else f"{stress_p:.4g}"))
-            elif fam == "exploratory":
-                note = "exploratory p (not adjusted; never called significant)"
+                note = f"{WINDOWS_WORDING}; " + ("circular-shift p; floor 1/T" if has_p else no_p)
             else:
-                note = "circular-shift p; floor 1/T"
+                note = "exploratory p (not adjusted; never called significant)" if has_p else no_p
+            first = regimes.first_own_month(x["model"], x["versus"], owns)
             rows.append({"family": fam, "racer": x["model"], "versus": x["versus"], "book": x["book"],
                          "side": f"regimes:{x['scheme']}", "mean": math.nan, "t": math.nan, "p": x["p_equal"],
                          "p_two_sided": math.nan, "months": months,
-                         "first_month": str(regimes.first_own_month(x["model"], x["versus"], owns).date())
-                         if regimes.first_own_month(x["model"], x["versus"], owns) is not None else "",
+                         "first_month": str(first.date()) if first is not None else "",
                          "bound_lo": math.nan, "bound_hi": math.nan, "mde": math.nan, "note": note})
         if T:
             a.floors["regime_confirmatory"] = 1.0 / T
-    if not any(r["family"] == "primary_regime" for r in rows):
-        prt = a.race_cfg.get("primary_regime_test", {})
-        rows.append(missing_row("primary_regime", prt.get("racer"), prt.get("versus"), prt.get("book"),
-                                f"{PRIMARY_REGIME_WORDING}; not available in this arena", f"regimes:{prt.get('scheme')}"))
 
 
 def arena_adjust(a: SimpleNamespace) -> None:
-    a.tests = adjust(pd.DataFrame(a.rows), a.floors)
+    a.tests = adjust(pd.DataFrame(a.rows, columns=list(TEST_COLUMNS)), a.floors)
     a.tests["verdict"] = [verdict(r) for r in a.tests.to_dict("records")]
-    acct = a.tests[(a.tests["family"] == "vs_baseline") & (a.tests["book"] == "account")].set_index("racer")
-    lb = a.leaderboard
-    for col_lb, col_t in (("vs_baseline_mean", "mean"), ("vs_baseline_p", "p"), ("vs_baseline_bound_lo", "bound_lo"),
-                          ("vs_baseline_bound_hi", "bound_hi"), ("vs_baseline_mde", "mde"),
-                          ("vs_baseline_months", "months")):
-        lb[col_lb] = [acct[col_t].get(n, lb.loc[i, col_lb] if col_lb in lb else math.nan)
-                      for i, n in zip(lb.index, lb["name"])]
+    a.notes += [f"{fam}: not available in this race ({reason})"
+                for fam, reason in unreachable_families(a.tests, a.floors).items()]
+    lb, t = a.leaderboard, a.tests
+    cols = {c: [] for c in ("vs_baseline_mean", "vs_baseline_p", "vs_baseline_bound_lo", "vs_baseline_bound_hi",
+                            "vs_baseline_mde", "vs_baseline_months", "beats_baseline_p", "beats_baseline_p_holm",
+                            "beats_baseline_verdict", "beats_spy_mean", "beats_spy_p", "beats_spy_p_holm",
+                            "beats_spy_months", "beats_spy_verdict")}
+    for i, n, kind in zip(lb.index, lb["name"], lb["kind"]):
+        model = kind in ("racer", "blend") and n != "baseline"
+        rb = pair_row(t, n, "baseline") if model else None
+        rs = pair_row(t, n, "spy") if model else None
+        if rb is not None:
+            nu = stats.ewc_dof(int(rb["months"])) if rb["months"] else 0
+            two = ewc_bound(float(rb["mean"]), float(rb["t"]), nu, "two-sided")
+            old = {"vs_baseline_mean": rb["mean"], "vs_baseline_p": rb["p_two_sided"],
+                   "vs_baseline_months": rb["months"], "vs_baseline_bound_lo": two["bound_lo"],
+                   "vs_baseline_bound_hi": two["bound_hi"], "vs_baseline_mde": two["mde"]}
+        else:
+            old = {c: (lb.loc[i, c] if c in lb else math.nan) for c in cols if c.startswith("vs_baseline_")}
+        new = {"beats_baseline_p": rb["p"] if rb is not None else math.nan,
+               "beats_baseline_p_holm": rb["p_holm"] if rb is not None else math.nan,
+               "beats_baseline_verdict": rb["verdict"] if rb is not None else "",
+               "beats_spy_mean": rs["mean"] if rs is not None else math.nan,
+               "beats_spy_p": rs["p"] if rs is not None else math.nan,
+               "beats_spy_p_holm": rs["p_holm"] if rs is not None else math.nan,
+               "beats_spy_months": rs["months"] if rs is not None else math.nan,
+               "beats_spy_verdict": rs["verdict"] if rs is not None else ""}
+        for c in cols:
+            cols[c].append({**old, **new}[c])
+    for c, values in cols.items():
+        lb[c] = values
 
 
 def arena_costs(a: SimpleNamespace) -> None:
@@ -610,6 +836,10 @@ def arena_costs(a: SimpleNamespace) -> None:
     be = break_even_rows(a.open_adj, a.close_adj, a.preds, a.racer_names, a.top_q, a.min_names, a.capital, a.owns)
     for row in be:
         row["break_even_bps_compounded"] = comp.get(row["racer"], "n/a")
+        note = row.pop("break_even_note")
+        if row["break_even_bps_compounded"] == "n/a":
+            note = "; ".join(x for x in (note, compounded_note(curves, row["racer"], a.owns)) if x)
+        row["break_even_note"] = note
     cs += be
     a.cost_table = pd.DataFrame(cs)
 
@@ -652,7 +882,8 @@ def arena_sharpe(a: SimpleNamespace) -> None:
     rows, tests = [], []
     for book, series in sharpe_series(a).items():
         stats_of = {n: sharpe.describe(s.to_numpy(dtype=float), 12) for n, s in series.items()}
-        models = [n for n in a.model_racers if n in stats_of]
+        compared = [n for n in a.model_racers if n in stats_of]
+        models = [n for n in compared if n not in getattr(a, "idle", {})]
         sr0 = sharpe.expected_max_sharpe([stats_of[n]["sr"] for n in models])
         trials = int(np.isfinite([stats_of[n]["sr"] for n in models]).sum()) if models else 0
         for n, d in stats_of.items():
@@ -667,7 +898,7 @@ def arena_sharpe(a: SimpleNamespace) -> None:
                          "sr0": sr0 * math.sqrt(12) if counted else math.nan, "trials": trials if counted else 0})
         if "baseline" not in series:
             continue
-        for n in models:
+        for n in compared:
             x = regimes.own_window(series[n], n, "baseline", a.owns)
             y = regimes.own_window(series["baseline"], n, "baseline", a.owns)
             both = pd.concat([x.rename("a"), y.rename("b")], axis=1, join="inner").dropna()
@@ -687,7 +918,9 @@ def arena_sharpe(a: SimpleNamespace) -> None:
 
 def run_arena(runs: dict, data: dict, race_cfg: dict, profile: str, root: Path = Path(".")) -> dict:
     a = arena_inputs(runs, data, race_cfg, profile, root)
+    check_race_inputs(a)
     arena_predictions(a)
+    check_blend(a)
     arena_race(a)
     arena_leaderboard(a)
     arena_comparisons(a)
@@ -706,4 +939,18 @@ def run_arena(runs: dict, data: dict, race_cfg: dict, profile: str, root: Path =
             "coverage_label": survivorship_label(data.get("coverage")), "floors": a.floors, "preds": a.preds,
             "rf": a.rf, "open_adj": a.open_adj, "close_adj": a.close_adj, "top_q": a.top_q, "min_names": a.min_names,
             "capital": a.capital, "financial": a.fin, "financial_source": a.fin_source,
-            "sharpe": a.sharpe, "sharpe_tests": a.sharpe_tests}
+            "sharpe": a.sharpe, "sharpe_tests": a.sharpe_tests, "never_own": a.never_own}
+
+
+MAIN_HEAD = ("main question (pre-registered before any real-data run): does each model beat the baseline "
+             "and SPY? account after costs, one-sided EWC t, Holm within each family, own-model months; 'significant' "
+             "needs at least 32 months")
+NO_MAIN = "main question: no model racer in this arena (nothing to judge)"
+
+
+def _months_text(x) -> str:
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return "n/a"
+    return str(int(v)) if np.isfinite(v) else "n/a"

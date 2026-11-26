@@ -2,7 +2,7 @@
 
 **Stock-picking models race each other on the S&P 500, month by month.** Each one sees the same 25 stock
 characteristics, scores every stock, and buys the top 20%. An *arena* then checks, with a fixed set of statistical
-tests, whether learning from data beats a simple equal-weight recipe after trading costs.
+tests, whether learning from data beats a simple equal-weight recipe, and beats simply holding the index fund, after trading costs.
 
 > [!NOTE]
 > This is research, not investment advice.
@@ -14,7 +14,7 @@ tests, whether learning from data beats a simple equal-weight recipe after tradi
 | **Portfolio** | USD 1,000,000 in the top 20% by score, equal weights, bought at the next day's open, 10 bp per trade |
 | **Schedule** | a decision at every month-end from 2016-10-31; no model ever sees the future |
 | **Racers** | `baseline`, `linear`, `forest`, `forest_gb`, `mlp`, `mlp_regime`, `blend` |
-| **Main question** | does `blend` beat the equal-weight `baseline` after costs? |
+| **Main question** | does each model beat the equal-weight `baseline`, and does it beat the S&P 500 fund (SPY), after costs? (`blend` is shown beside them, not judged) |
 
 **How to read this page.** Each model starts with a short *in plain words* summary and a *why it is here* note.
 The formulas are folded away: click any **▸ Formulas** line to open them. Every formula matches the code in this
@@ -45,6 +45,7 @@ them is a fixed recipe, for example "average the ranks". The question of this st
 
 > Do machine-learning models that **learn** how to combine the same 25 characteristics pick better S&P 500
 > portfolios than the fixed equal-weight recipe, after trading costs, when no model may look into the future?
+> And do they pick better portfolios than simply holding the index fund (SPY)?
 
 ```
  each month-end t (the "decision date")
@@ -68,10 +69,10 @@ The models ("racers"):
 | `forest_gb` | trees added one at a time, each fixing what the earlier ones got wrong | curves and interactions | every 3 months | every 12 months |
 | `mlp` | a small neural network, three copies from different random starts, averaged | smooth curves and interactions | every 3 months | every 12 months |
 | `mlp_regime` | `mlp` plus the probability that the market is in a "stress" state | the above, by market mood | every 3 months | every 12 months |
-| `blend` | each month, the average of the ranks given by `linear`, `forest` and `mlp` | through its members | — | — |
+| `blend` | each month, the average of the ranks given by `linear`, `forest` and `mlp`; shown for comparison, not part of the main question | through its members | — | — |
 
-`forest_gb` and `mlp_regime` are variants: they are compared with their base models (`forest` and `mlp`) as
-exploratory checks and are not members of `blend`.
+`forest_gb` and `mlp_regime` are variants: they are not members of `blend`, but each is a model of the main question
+like the others, and each is also compared with its base model (`forest` and `mlp`) as an exploratory check.
 
 <p align="right"><a href="#contents">↑ Contents</a></p>
 
@@ -215,6 +216,8 @@ rather than exactly 0 (about 0.001 for 500 stocks); the models' intercepts absor
 > what the strategy uses, *which stocks did better than which*, so one extreme month cannot dominate training, and
 > every month counts equally. The raw return $`r_{i,t+1}`$ is kept for evaluation.
 
+**Share counts and Yahoo's "splits".** The market value is the price times the shares on today's share basis: a share count filed before a split is multiplied by the split ratio. Yahoo also records some price adjustments as splits (a spin-off, for example). An event Yahoo records as a split is sorted on its own day from its ratio and the two closes around it, never from the filings. A plain ratio (2-for-1, 3-for-2 ...), a ratio near 1 (between about 0.82 and 1.22) or a close that jumps that day is a split: it must match its filings, or the build stops by name. Any other event (a spin-off such as Abbott's in 2013, or an odd real split) whose close is continuous, or whose closes cannot be compared, is a price adjustment: the share count, market value, value and EV ratios and share turnover are exact before the event, blank from the event until a share count filed after it and dated after it is visible, and exact again afterwards; it never stops the build and a WARN row names it with its ratio, what the filings show and the blank decision dates. Two cases are open limits: a spin-off recorded with a plain ratio or with a close that jumps that day is read as a split and stops the build by name if its filings do not follow it (counts differ by e^0.2 or more); and a spin-off with a ratio near 1 is read as a split, is neither blanked nor in the WARN row, and its market value is too high by the ratio (at most about 22%) until a newer share count is filed.
+
 ### 3.4 The baseline: the equal-weight composite ("4% start")
 
 The baseline score is the equal-weight average of the 25 ranks, each turned so that "better" is high:
@@ -299,9 +302,9 @@ and the net return is gross minus cost.
 |---|---|---|
 | `baseline` | the equal-weight composite (3.4) | did learning the weights help? |
 | `value`, `size`, `momentum`, `quality` | one feature each: book-to-market (+), market cap (−), 12-month momentum (+), ROE (+) | the textbook single-factor sorts |
-| `classic4` | the average of those four ranks | the simple linear sort the models must beat |
+| `classic4` | the average of those four ranks | a second simple sort, shown for comparison |
 | `equal_weight` | every index member in equal amounts, rebalanced monthly | the index without any stock picking |
-| `spy` | buy and hold SPY (the S&P 500 fund) | what a passive investor gets |
+| `spy` | buy and hold SPY (the S&P 500 fund) | what a passive investor gets; the second yardstick of the main question |
 | `rsp` | buy and hold RSP (the equal-weight S&P 500 fund) | the market's own equal-weight index |
 | `rsp_replica` | equal-weight members, rebalanced quarterly, no costs | measures missing data (3.10) |
 | `baseline_present` | like `baseline`, but averaging only the features a stock actually reports (exploratory) | does the neutral 0.5 for missing data matter? |
@@ -407,7 +410,8 @@ c^{*}_{\mathrm{bp}} = 10^{4} \cdot \frac{\overline{\Delta g}}{\overline{\Delta \
 
 where $`\Delta g_m`$ is the model's monthly return at zero cost minus the baseline's, and $`\Delta \tau_m`$ the
 difference in monthly turnover. Since the net advantage is about $`\Delta g - c\,\Delta\tau`$, $`c^{*}`$ is the cost
-per trade at which the model's edge is used up ("n/a" when either average is zero or negative). Both averages run
+per trade at which the model's edge is used up ("n/a" when either average is zero or negative; a note column says which case it is: always ahead because the model
+trades less than the baseline, behind before costs, or ahead only above a cost level, which the note gives). Both averages run
 over the months $`m`$ where the model and the baseline trade their own model. This simple version ignores
 compounding, so a second, **compounded break-even** is printed beside it: the cost at which the model's growth over
 those months falls to the baseline's (both accounts rerun at that cost), interpolated between the reruns at 0, 10
@@ -699,8 +703,8 @@ early stopping is **off**: it would hold out a random 10% of rows and mix up tim
 permutation importance on 5,000 rows, for display only.
 
 > **Why it is here.** A forest reduces *variance* by averaging; boosting reduces *bias* by correcting step by step.
-> Racing both shows whether the second tree philosophy adds anything. It is exploratory: compared with `forest`, not
-> part of `blend`.
+> Racing both shows whether the second tree philosophy adds anything. Its comparison with `forest` is exploratory; it is
+> not part of `blend`.
 
 ### 5.5 `mlp`: a small neural network
 
@@ -862,8 +866,9 @@ same side of 0.5, the "stress" label has changed its meaning.
 
 </details>
 
-> **Why it is here.** It tests the regime-switching idea directly. Its results are treated as exploratory: a filter
-> that only uses past months can recognize a short storm late, or miss it.
+> **Why it is here.** It tests the regime-switching idea directly. Its extra input is unproven, but the model is one of
+> the five models of the main question and is judged like the others. A filter that only uses past months can
+> recognize a short storm late, or miss it.
 
 ### 5.7 `blend`
 
@@ -878,7 +883,7 @@ s^{\mathrm{blend}}_{it} = \frac{1}{3}\sum_{m\, \in\, \{\mathrm{linear},\ \mathrm
 Ranks put the three models on one scale (their raw scores have different units).
 
 > **Why it is here.** Models that make different mistakes partly cancel each other's errors when averaged. Whether
-> the blend beats the baseline is the study's main question.
+> the blend helps is shown beside the main question; it is not judged.
 
 ### 5.8 Summary of the models
 
@@ -965,8 +970,9 @@ smallest true monthly advantage the test would find 80% of the time. If the MDE 
 
 ### 6.3 Many tests at once: families and the Holm adjustment
 
-The arena runs dozens of tests; by chance some would look significant (Harvey, Liu and Zhu 2016). Tests are grouped
-into **five families**, and the p-values are adjusted within each family by Holm's method (Holm 1979):
+The arena runs dozens of tests; by chance some would look significant (Harvey, Liu and Zhu 2016). The judged tests
+are grouped into **two main families and two secondary ones**, and the p-values are adjusted within each family by
+Holm's method (Holm 1979):
 
 ```math
 p_{(1)} \le p_{(2)} \le \dots \le p_{(m)}, \qquad
@@ -975,23 +981,34 @@ p_{(1)} \le p_{(2)} \le \dots \le p_{(m)}, \qquad
 
 This keeps the chance of any false alarm within a family at 5% or less, whatever the dependence between the tests.
 
-| Family | Tests | Side |
-|---|---|---|
-| `vs_baseline` | every model (including `blend`) against `baseline`, in the account and in the research book | two-sided |
-| `vs_classic4` | every model against `classic4`, both books | two-sided |
-| `blend_vs_members` | `blend` against `linear`, `forest` and `mlp`, both books | one-sided |
-| `regime_confirmatory` | is the advantage of `linear`, `forest` and `mlp` over `baseline` the same across the regime windows? | regime test |
-| `ff_alpha` | every model's Fama-French alpha (research book) | two-sided |
+| Family | Tests | Side | Role |
+|---|---|---|---|
+| `vs_baseline` | every model (not `blend`) against `baseline`, in the account after costs, on the model's own months | one-sided | main question |
+| `vs_spy` | every model (not `blend`) against `spy`, in the account after costs, on the model's own months | one-sided | main question |
+| `regime_confirmatory` | is the advantage of `linear`, `forest` and `mlp` over `baseline` the same across the regime windows? | regime test | secondary |
+| `ff_alpha` | every model's Fama-French alpha (research book); the blend's alpha is shown only | two-sided | secondary |
 
-### 6.4 The primary questions and the exploratory checks
+Every other comparison is **exploratory**: the blend's, every comparison with `classic4`, the research-book and
+two-sided versions of the main pairs, and the variants against their base models. It gets its numbers and a raw
+p-value, no Holm adjustment and no verdict.
 
-Two tests are the study's **primary, pre-registered questions** and keep their own p-value:
+### 6.4 The main question and the exploratory checks
 
-1. Does `blend` beat `baseline` in the account, after costs? (one-sided)
-2. Is `blend`'s advantage the same in the regime windows as in other months?
+The study's **main question**, written down in advance (on 2026-11-24, before any run on real data): does each model
+beat `baseline`, and does it beat `spy`, after costs? Each model gets two tests, in the account after costs, one-sided
+("does it beat"): the monthly differences, the EWC t-test (6.1), and only the months after the model left the 4%
+start (its own-model months; SPY has no start, so only the model's counts). A model answers the question with yes
+only if both of its tests are significant. The two-sided p-value is printed beside each test for reference.
+
+`blend` gets the same two comparisons, printed beside the others with raw one-sided p-values, in no family and with no
+verdict: it is not part of the main question.
+
+The question was fixed after practice runs on made-up markets and before any run on real data. Like any question
+written in 2026 it was written by people who know how the race years went, and the reports say so.
 
 **Exploratory** checks get raw p-values only and no verdict: each variant against its base model, each model against
-`baseline_present`, and `blend` against `baseline` with financial firms removed from both.
+`baseline_present`, `blend` against `baseline` with financial firms removed from both, every comparison with
+`classic4`, and the research-book and two-sided versions of the main pairs.
 
 > [!IMPORTANT]
 > A result is called **significant** only when its adjusted p-value is below 0.05 and, for an EWC test, it rests on
@@ -1030,7 +1047,7 @@ p = \frac{1}{T}\ \#\Big\{\, s \in \{0, \dots, T-1\} : F\big(\mathrm{roll}(d, s)\
 ```
 
 Such a p-value can never be below $`1/T`$, so a Holm family of $`m`$ regime tests can only reach 0.05 if
-$`m/T < 0.05`$; a family that could never reach significance is not allowed.
+$`m/T < 0.05`$; a family that could never reach significance is marked "not available" with the reason, and the arena runs on.
 
 </details>
 
@@ -1039,6 +1056,9 @@ when leaving out one year turns the average to zero or below.
 
 Regime pairs: every model against `baseline` and `classic4`, `forest` and `mlp` also against `linear`, and each
 variant against its base model.
+
+Only the confirmatory family (`linear`, `forest` and `mlp` against `baseline`, by windows) is judged, as a secondary
+check; every other regime pair is exploratory. The windows were chosen after the fact, and the report says so.
 
 ### 6.6 What the models relied on
 
@@ -1049,12 +1069,16 @@ feature (or one whole family, shuffled jointly) is shuffled among the stocks wit
 I_{g,m} = \mathrm{IC}_m(X) - \mathrm{IC}_m\big(X \text{ with the columns of } g \text{ shuffled within month } m\big)
 ```
 
-(Breiman 2001; three shuffles averaged). The arena reports, per model, the mean importance of each family and
-feature with a **90% circular block-bootstrap interval** (12-month blocks, 2,000 draws: Efron 1979; Künsch 1989;
-Politis and Romano 1992), marking those "not distinguishable from zero". It then measures how much the models agree:
-the Spearman correlation between two models' importance vectors (with the same bootstrap) and the overlap of their
-top-5 features. Shapley values (Shapley 1953; Štrumbelj and Kononenko 2014; Lundberg and Lee 2017) are also computed
-for each model.
+(Breiman 2001; three shuffles averaged). The arena reports, per model, the mean importance of each family and feature with a **90% interval**, marking those
+"not distinguishable from zero". For each importance the interval is the arena's own interval for an average: the mean
+plus or minus the t quantile times the EWC standard error (6.1) of the monthly importances. It then measures how much
+the models agree: the Spearman correlation between two models' importance vectors, with a circular block bootstrap
+(12-month blocks, 2,000 draws: Efron 1979; Künsch 1989; Politis and Romano 1992) over the common months, whose bounds
+are widened by the factor $`1/\sqrt{1 - L/T}`$ ($`L`$ = the block length, $`T`$ = the months) and cut to $`[-1, 1]`$,
+and the overlap of their top-5 features. No interval is given from 12 months or fewer, or from one scored month: the
+row says so. On pure noise, a 90% band for an importance holds the true value about 90% of the time at 13 months and
+at 116 months, and the band for the agreement holds zero in at least 90% of cases for unrelated models. Shapley values
+(Shapley 1953; Štrumbelj and Kononenko 2014; Lundberg and Lee 2017) are also computed for each model.
 
 > **Why families first.** Shuffling one of the ten value ratios leaves nine near-copies to carry the signal, so
 > per-feature importance splits a family's credit unevenly between a model that uses one ratio and a model that
@@ -1082,11 +1106,17 @@ comparison. The summary gives the mean, its standard error ($`\mathrm{sd}/\sqrt{
 percentiles, the share of simulations that lose money and the share beating SPY and the baseline. Every simulated
 account also records its Sharpe and Sortino ratios.
 
+The history simulations need at least one finished month. The blend is outside the main question, so its bootstrap
+p-value is shown raw, outside the Holm adjustment of the simulations.
+
 ### 6.9 Sharpe-ratio statistics
 
 A Sharpe ratio measured over about ten years is itself an estimate with sampling error. Is a model's Sharpe ratio
 really higher than the baseline's, or just lucky? And how much should it be discounted because several models were
 tried? These statistics are report-only and exploratory: they form no Holm family and are never called significant.
+
+Without the T-bill rate (`^IRX`) the ratios are computed on raw returns and the report says so. A model that never
+left the 4% start is not counted as a trial of the deflated ratio.
 
 | Statistic | The question it answers |
 |---|---|
