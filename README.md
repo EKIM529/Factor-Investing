@@ -411,7 +411,7 @@ c^{*}_{\mathrm{bp}} = 10^{4} \cdot \frac{\overline{\Delta g}}{\overline{\Delta \
 where $`\Delta g_m`$ is the model's monthly return at zero cost minus the baseline's, and $`\Delta \tau_m`$ the
 difference in monthly turnover. Since the net advantage is about $`\Delta g - c\,\Delta\tau`$, $`c^{*}`$ is the cost
 per trade at which the model's edge is used up ("n/a" when either average is zero or negative; a note column says which case it is: always ahead because the model
-trades less than the baseline, behind before costs, or ahead only above a cost level, which the note gives). Both averages run
+trades less than the baseline, behind before costs, or ahead only above a cost level, which the note gives; a value above 1,000 bp, the most one trade can cost here, is also "n/a", with a note saying ahead at every cost an account can pay or no cost level puts it ahead). Both averages run
 over the months $`m`$ where the model and the baseline trade their own model. This simple version ignores
 compounding, so a second, **compounded break-even** is printed beside it: the cost at which the model's growth over
 those months falls to the baseline's (both accounts rerun at that cost), interpolated between the reruns at 0, 10
@@ -959,12 +959,13 @@ A p-value above 0.05 means "not shown", not "no difference". So each test also r
 
 ```math
 \mathrm{se} = \Big\lvert \frac{\bar d}{t_{\mathrm{EWC}}} \Big\rvert, \qquad
-\text{lower bound} = \bar d - t_{\nu,\,0.95}\ \mathrm{se}, \qquad
+\text{at least} = \bar d - t_{\nu,\,0.95}\ \mathrm{se}, \qquad
+\text{up to} = \bar d + t_{\nu,\,0.95}\ \mathrm{se}, \qquad
 \mathrm{MDE} = \big(q + t_{\nu,\,0.80}\big)\ \mathrm{se}
 ```
 
 where $`q`$ is the critical value of the row's own 5% test: $`t_{\nu,\,0.95}`$ for a one-sided row and
-$`t_{\nu,\,0.975}`$ for a two-sided one. The bound is one-sided at 95% (a two-sided 90% interval for two-sided tests). The **minimum detectable effect** is the
+$`t_{\nu,\,0.975}`$ for a two-sided one. Each end is a one-sided 95% bound (together a two-sided 90% interval): the effect is **at least** the first, and an effect **up to** the second remains possible; the arena's opening lines call the upper end the "bound". When the upper end is below zero, the row adds that even the most favourable reading of these months is a shortfall. The **minimum detectable effect** is the
 smallest true monthly advantage the test would find 80% of the time. If the MDE is larger than any realistic edge, a
 "not shown" result says little.
 
@@ -1003,7 +1004,7 @@ only if both of its tests are significant. The two-sided p-value is printed besi
 `blend` gets the same two comparisons, printed beside the others with raw one-sided p-values, in no family and with no
 verdict: it is not part of the main question.
 
-The question was fixed after practice runs on made-up markets and before any run on real data. Like any question
+The question was fixed after practice runs on made-up markets and before any run on the real data set. Later practice runs on real prices (made-up prices only for companies no longer listed) with made-up company reports were run after the question was fixed and before any run on the real data set. Like any question
 written in 2026 it was written by people who know how the race years went, and the reports say so.
 
 **Exploratory** checks get raw p-values only and no verdict: each variant against its base model, each model against

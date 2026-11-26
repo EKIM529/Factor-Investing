@@ -14,6 +14,7 @@ import pandas as pd
 from common import explain, factors, metrics, regimes, security, sharpe, stats
 from common.reportkit import VARIANT_OF
 from common.simulator import picks_from_scores, research_book, run_account, summary
+from reports import arena_report
 from reports.model_report import survivorship_label
 from reports.runinfo import data_folder, financial_flag, financial_shares
 
@@ -169,8 +170,9 @@ def ff_alphas(books: dict[str, pd.Series], french: pd.DataFrame, notes: list[str
                                 "note": "fewer than 12 common months"})
             continue
         fit = stats.ols_ewc(both["y"].to_numpy(), both[cols].to_numpy())
-        rows.append(base | {"mean": float(fit["coef"][0]), "t": float(fit["t"][0]), "p": float(fit["p"][0]),
-                            "months": len(both), "note": "alpha per month"})
+        alpha, t = float(fit["coef"][0]), float(fit["t"][0])
+        rows.append(base | {"mean": alpha, "t": t, "p": float(fit["p"][0]), "months": len(both),
+                            **ewc_bound(alpha, t, int(fit["nu"]), "two-sided"), "note": "alpha per month"})
     return rows
 
 
@@ -181,12 +183,7 @@ def ewc_bound(mean: float, t: float, nu: int, side: str) -> dict:
         return out
     se = abs(mean / t)
     q95 = float(st.t.ppf(0.95, nu))
-    if side == "greater":
-        out["bound_lo"], out["bound_hi"] = mean - q95 * se, math.inf
-    elif side == "less":
-        out["bound_lo"], out["bound_hi"] = -math.inf, mean + q95 * se
-    else:
-        out["bound_lo"], out["bound_hi"] = mean - q95 * se, mean + q95 * se
+    out["bound_lo"], out["bound_hi"] = mean - q95 * se, mean + q95 * se
     q_test = q95 if side in ("greater", "less") else float(st.t.ppf(0.975, nu))
     out["mde"] = (q_test + float(st.t.ppf(0.80, nu))) * se
     return out
@@ -254,6 +251,20 @@ def regime_pairs(names, monthly: dict) -> list[tuple[str, str]]:
 
 BANNED = ("no edge", "no difference", "no evidence of")
 EXPLORATORY_VERDICT = "exploratory: no verdict"
+NOT_SHOWN_VERDICT = "not shown at 5% (an effect up to the bound remains possible)"
+NO_BOUND_VERDICT = "not shown at 5% (this test has no bound; an effect remains possible)"
+SIDE_POSITIVE = "significant on the positive side (above zero)"
+SIDE_NEGATIVE = "significant on the negative side (below zero)"
+BOUND_BELOW_ZERO = "The bound is below zero: even the most favourable reading of these months is a shortfall."
+
+
+def _finite_number(x) -> bool:
+    if isinstance(x, (bool, np.bool_)):
+        return False
+    try:
+        return bool(np.isfinite(float(x)))
+    except (TypeError, ValueError):
+        return False
 
 
 def verdict(row) -> str:
@@ -270,14 +281,18 @@ def verdict(row) -> str:
         return "not available"
     if float(p) < 0.05 and short:
         return SHORT_VERDICT
-    return "not shown at 5% (an effect up to the bound remains possible)"
+    if (row.get("family") in HOLM_FAMILIES and str(row.get("side", "")).startswith("regimes:")
+            and not _finite_number(row.get("bound_hi"))):
+        return NO_BOUND_VERDICT
+    return NOT_SHOWN_VERDICT
 
 
 MAIN_FAMILIES = ("vs_baseline", "vs_spy")
 HOLM_FAMILIES = MAIN_FAMILIES + ("regime_confirmatory", "ff_alpha")
 EWC_FAMILIES = MAIN_FAMILIES + ("ff_alpha",)
-MAIN_CAVEAT = ("pre-registered before any real-data run, but after the race period was known; "
-               "the one-sided p is the test, the two-sided p is for reference only")
+MAIN_CAVEAT = ("pre-registered before any run on the real data set, but after the "
+               "race period was known; " + arena_report.PRACTICE_RUNS + "; the one-sided p is "
+               "the test, the two-sided p is for reference only")
 SHOWN_NOTE = ("shown beside the main question, not part of it: raw one-sided p only, no Holm, "
               "no verdict")
 WINDOWS_WORDING = "windows pre-specified on known events (chosen after the fact)"
@@ -339,6 +354,17 @@ def adjust(tests: pd.DataFrame, floors: dict) -> pd.DataFrame:
         sel = tests["family"] == name
         tests.loc[sel, "note"] = [join_note(n if isinstance(n, str) else "", f"not available: {reason}")
                                   for n in tests.loc[sel, "note"]]
+    if "side" in tests and "mean" in tests:
+        mean = pd.to_numeric(tests["mean"], errors="coerce")
+        sided = (tests["significant"] & (tests["side"] == "two-sided") & tests["family"].isin(HOLM_FAMILIES)
+                 & (mean != 0) & mean.notna())
+        if sided.any():
+            if "note" not in tests:
+                tests["note"] = ""
+            tests["note"] = tests["note"].astype(object)
+            tests.loc[sided, "note"] = [join_note(n if isinstance(n, str) else "",
+                                                  SIDE_POSITIVE if m > 0 else SIDE_NEGATIVE)
+                                        for n, m in zip(tests.loc[sided, "note"], mean[sided])]
     order = {f: i for i, f in enumerate(HOLM_FAMILIES + ("exploratory",))}
     tests["_o"] = tests["family"].map(order).fillna(len(order))
     return tests.sort_values("_o", kind="stable").drop(columns="_o").reset_index(drop=True)
@@ -459,6 +485,20 @@ def baseline_present(panel: pd.DataFrame, dates, directions: dict | None = None)
     return pd.DataFrame({"date": rows["date"].to_numpy(), "ticker": rows["ticker"].to_numpy(), "score": score})
 
 
+BREAK_EVEN_CAP = 1000.0
+AHEAD_ABOVE_CAP = ("ahead before costs and trades about as much as the baseline: ahead at every cost an account can "
+                   f"pay (above {BREAK_EVEN_CAP:.0f} bp)")
+BEHIND_ABOVE_CAP = ("behind before costs and trades about as much as the baseline: no cost level an account can pay "
+                    "puts it ahead")
+
+
+def break_even_value(g: float, d: float):
+    if not (np.isfinite(g) and np.isfinite(d) and g > 0 and d > 0):
+        return "n/a"
+    bps = 1e4 * g / d
+    return bps if bps <= BREAK_EVEN_CAP else "n/a"
+
+
 def break_even_note(g: float, d: float, months: int) -> str:
     if not months:
         return "not available: no own-model month"
@@ -471,7 +511,11 @@ def break_even_note(g: float, d: float, months: int) -> str:
     if g == 0 and d < 0:
         return "level with the baseline before costs and trades less: ahead at every cost above 0 bp"
     if g < 0 and d < 0:
+        if 1e4 * g / d > BREAK_EVEN_CAP:
+            return BEHIND_ABOVE_CAP
         return f"behind before costs but trades less than the baseline: ahead only above about {1e4 * g / d:.0f} bp"
+    if g > 0 and d > 0 and 1e4 * g / d > BREAK_EVEN_CAP:
+        return AHEAD_ABOVE_CAP
     return ""
 
 
@@ -490,8 +534,7 @@ def break_even_rows(open_adj, close_adj, preds, racer_names, top_q, min_names, c
         common_months = gross.index.intersection(to.index)
         gross, to = gross.loc[common_months], to.loc[common_months]
         g, d = float(gross.mean()) if len(gross) else math.nan, float(to.mean()) if len(to) else math.nan
-        ok = np.isfinite(g) and np.isfinite(d) and g > 0 and d > 0
-        out.append({"racer": n, "bps": "break-even vs baseline", "break_even_bps": 1e4 * g / d if ok else "n/a",
+        out.append({"racer": n, "bps": "break-even vs baseline", "break_even_bps": break_even_value(g, d),
                     "gross_diff_0bps": g, "turnover_diff": d, "months": int(len(gross)),
                     "first_month": str(gross.index.min().date()) if len(gross) else "",
                     "note": "report-only: no setting may change because of it",
@@ -587,6 +630,22 @@ def arena_predictions(a: SimpleNamespace) -> None:
     a.preds["baseline_present"] = baseline_present(a.panel, a.dates, a.race_cfg.get("baseline_directions"))
 
 
+def hole_notes(curves_bh: dict) -> list[str]:
+    holes_of = getattr(metrics, "month_holes", None)
+    out = []
+    if holes_of is None:
+        return out
+    for key, sym in (("spy", "SPY"), ("rsp", "RSP")):
+        curve = curves_bh.get(key)
+        if curve is None or not len(curve):
+            continue
+        holes = sorted(holes_of(curve))
+        if holes:
+            out.append(f"{sym} has no price in {len(holes)} whole months ({holes[0]} to {holes[-1]}): those months "
+                       "and the month after them are left out of its comparisons")
+    return out
+
+
 def arena_race(a: SimpleNamespace) -> None:
     a.accounts, a.trades, a.books, picks_of = {}, {}, {}, {}
     for n, p in a.preds.items():
@@ -612,6 +671,7 @@ def arena_race(a: SimpleNamespace) -> None:
                                                     a.open_adj[sym] if sym in a.open_adj else None)
         else:
             a.notes.append(f"{sym} buy-and-hold not raced: no {sym} prices in the data")
+    a.notes += hole_notes(a.curves_bh)
     a.replica, _ = run_account(a.open_adj, a.close_adj, {t: v for t, v in metrics.members_picks(a.panel, a.dates).items()
                                                          if t in set(replica_dates(a.dates))}, a.capital, 0.0)
     a.gap = survivorship_gap(a.replica, a.close_adj["RSP"] if "RSP" in a.close_adj else None,
@@ -942,9 +1002,9 @@ def run_arena(runs: dict, data: dict, race_cfg: dict, profile: str, root: Path =
             "sharpe": a.sharpe, "sharpe_tests": a.sharpe_tests, "never_own": a.never_own}
 
 
-MAIN_HEAD = ("main question (pre-registered before any real-data run): does each model beat the baseline "
-             "and SPY? account after costs, one-sided EWC t, Holm within each family, own-model months; 'significant' "
-             "needs at least 32 months")
+MAIN_HEAD = ("main question (pre-registered before any run on the real data set): does each model beat the "
+             "baseline and SPY? account after costs, one-sided EWC t, Holm within each family, own-model months; "
+             "'significant' needs at least 32 months")
 NO_MAIN = "main question: no model racer in this arena (nothing to judge)"
 
 
@@ -954,3 +1014,7 @@ def _months_text(x) -> str:
     except (TypeError, ValueError):
         return "n/a"
     return str(int(v)) if np.isfinite(v) else "n/a"
+
+
+def below_zero_sentence(bound_hi) -> str:
+    return ". " + BOUND_BELOW_ZERO if _finite_number(bound_hi) and float(bound_hi) < 0 else ""
