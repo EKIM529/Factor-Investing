@@ -14,7 +14,7 @@ tests, whether learning from data beats a simple equal-weight recipe, and beats 
 | **Portfolio** | USD 1,000,000 in the top 20% by score, equal weights, bought at the next day's open, 10 bp per trade |
 | **Schedule** | a decision at every month-end from 2016-10-31; no model ever sees the future |
 | **Racers** | `baseline`, `linear`, `forest`, `forest_gb`, `mlp`, `mlp_regime`, `blend` |
-| **Main question** | does each model beat the equal-weight `baseline`, and does it beat the S&P 500 fund (SPY), after costs? (`blend` is shown beside them, not judged) |
+| **Main question** | does each model beat the S&P 500 fund (SPY) after costs? A second judged question: does each model beat the equal-weight `baseline`? (`blend` is shown beside them, not judged) |
 
 **How to read this page.** Each model starts with a short *in plain words* summary and a *why it is here* note.
 The formulas are folded away: click any **▸ Formulas** line to open them. Every formula matches the code in this
@@ -44,8 +44,8 @@ repository.
 them is a fixed recipe, for example "average the ranks". The question of this study is:
 
 > Do machine-learning models that **learn** how to combine the same 25 characteristics pick better S&P 500
-> portfolios than the fixed equal-weight recipe, after trading costs, when no model may look into the future?
-> And do they pick better portfolios than simply holding the index fund (SPY)?
+> portfolios than simply holding the index fund (SPY), after trading costs, when no model may look into the future?
+> A second question asks the same against the fixed equal-weight recipe.
 
 ```
  each month-end t (the "decision date")
@@ -233,7 +233,7 @@ payout yield and growth 8% each, size, reversal and liquidity 4% each).
 - **Every model starts with it.** On the first decision dates every model trades this same portfolio, until its own
   first scheduled refit (`linear` after 1 month, the others after 3). So all models start from the same idea, and any
   later difference comes from what each model learned.
-- **`baseline` keeps it throughout.** It is the yardstick every model must beat: if learning the weights does not
+- **`baseline` keeps it throughout.** It is the yardstick of the second question: if learning the weights does not
   beat equal weights, the learning added nothing.
 
 ### 3.5 The model portfolio (the account)
@@ -300,11 +300,11 @@ and the net return is gross minus cost.
 
 | Yardstick | What it is | Why it is there |
 |---|---|---|
-| `baseline` | the equal-weight composite (3.4) | did learning the weights help? |
+| `baseline` | the equal-weight composite (3.4) | did learning the weights help? the yardstick of the second question |
 | `value`, `size`, `momentum`, `quality` | one feature each: book-to-market (+), market cap (−), 12-month momentum (+), ROE (+) | the textbook single-factor sorts |
 | `classic4` | the average of those four ranks | a second simple sort, shown for comparison |
 | `equal_weight` | every index member in equal amounts, rebalanced monthly | the index without any stock picking |
-| `spy` | buy and hold SPY (the S&P 500 fund) | what a passive investor gets; the second yardstick of the main question |
+| `spy` | buy and hold SPY (the S&P 500 fund) | what a passive investor gets; the yardstick of the main question |
 | `rsp` | buy and hold RSP (the equal-weight S&P 500 fund) | the market's own equal-weight index |
 | `rsp_replica` | equal-weight members, rebalanced quarterly, no costs | measures missing data (3.10) |
 | `baseline_present` | like `baseline`, but averaging only the features a stock actually reports (exploratory) | does the neutral 0.5 for missing data matter? |
@@ -402,7 +402,7 @@ $`g`$ is the yearly gap and TE its tracking error.
 
 ### 3.11 Trading costs: sensitivity and break-even
 
-Every account is also run at 0, 10 and 50 bp per trade. The **break-even cost** of a model against the baseline is
+Every account is also run at 0, 10 and 50 bp per trade. The **break-even cost** of a model is given against two yardsticks, `spy` (the main question) and the baseline (the second). Against the baseline it is
 
 ```math
 c^{*}_{\mathrm{bp}} = 10^{4} \cdot \frac{\overline{\Delta g}}{\overline{\Delta \tau}}
@@ -412,17 +412,19 @@ where $`\Delta g_m`$ is the model's monthly return at zero cost minus the baseli
 difference in monthly turnover. Since the net advantage is about $`\Delta g - c\,\Delta\tau`$, $`c^{*}`$ is the cost
 per trade at which the model's edge is used up ("n/a" when either average is zero or negative; a note column says which case it is: always ahead because the model
 trades less than the baseline, behind before costs, or ahead only above a cost level, which the note gives; a value above 1,000 bp, the most one trade can cost here, is also "n/a", with a note saying ahead at every cost an account can pay or no cost level puts it ahead). Both averages run
-over the months $`m`$ where the model and the baseline trade their own model. This simple version ignores
+over the months $`m`$ where the model and the baseline trade their own model.
+
+**Against SPY** the same formulas are used over the model's own-model months, with SPY's monthly return in place of the baseline's: $`\Delta g_m`$ is the model's monthly return at zero cost minus SPY's. SPY is bought once and held, so it pays no cost and has no turnover; $`\Delta \tau_m`$ is then the model's own turnover, and in the compounded version only the model's account is rerun at each cost while SPY's growth stays fixed. The simple version ignores
 compounding, so a second, **compounded break-even** is printed beside it: the cost at which the model's growth over
-those months falls to the baseline's (both accounts rerun at that cost), interpolated between the reruns at 0, 10
+those months falls to the yardstick's (against the baseline, both accounts rerun at that cost), interpolated between the reruns at 0, 10
 and 50 bp:
 
 ```math
-g(c) = \sum_{m} \ln\frac{1 + r^{\mathrm{model}}_{m}(c)}{1 + r^{\mathrm{baseline}}_{m}(c)}, \qquad
+g(c) = \sum_{m} \ln\frac{1 + r^{\mathrm{model}}_{m}(c)}{1 + r^{\mathrm{yardstick}}_{m}(c)}, \qquad
 c^{*}_{\mathrm{comp}} = c_0 + (c_1 - c_0)\,\frac{g(c_0)}{g(c_0) - g(c_1)}
 ```
 
-where $`r_m(c)`$ is the account's return in month $`m`$ when every trade costs $`c`$, and $`c_0 < c_1`$ are the
+where $`r_m(c)`$ is the account's return in month $`m`$ when every trade costs $`c`$ (SPY's return does not depend on $`c`$), and $`c_0 < c_1`$ are the
 neighbouring costs with $`g(c_0) > 0 \ge g(c_1)`$ ("n/a" when $`g(0) \le 0`$; "> 50" when $`g(50) > 0`$). Both are
 report-only (Grundy and Martin 2001; Novy-Marx and Velikov 2016).
 
@@ -972,7 +974,7 @@ smallest true monthly advantage the test would find 80% of the time. If the MDE 
 ### 6.3 Many tests at once: families and the Holm adjustment
 
 The arena runs dozens of tests; by chance some would look significant (Harvey, Liu and Zhu 2016). The judged tests
-are grouped into **two main families and two secondary ones**, and the p-values are adjusted within each family by
+are grouped into **two question families and three secondary ones**, and the p-values are adjusted within each family by
 Holm's method (Holm 1979):
 
 ```math
@@ -984,8 +986,9 @@ This keeps the chance of any false alarm within a family at 5% or less, whatever
 
 | Family | Tests | Side | Role |
 |---|---|---|---|
-| `vs_baseline` | every model (not `blend`) against `baseline`, in the account after costs, on the model's own months | one-sided | main question |
 | `vs_spy` | every model (not `blend`) against `spy`, in the account after costs, on the model's own months | one-sided | main question |
+| `vs_baseline` | every model (not `blend`) against `baseline`, in the account after costs, on the model's own months | one-sided | second question |
+| `regime_confirmatory_spy` | is the advantage of `linear`, `forest` and `mlp` over `spy` the same across the regime windows? | regime test | secondary |
 | `regime_confirmatory` | is the advantage of `linear`, `forest` and `mlp` over `baseline` the same across the regime windows? | regime test | secondary |
 | `ff_alpha` | every model's Fama-French alpha (research book); the blend's alpha is shown only | two-sided | secondary |
 
@@ -993,19 +996,28 @@ Every other comparison is **exploratory**: the blend's, every comparison with `c
 two-sided versions of the main pairs, and the variants against their base models. It gets its numbers and a raw
 p-value, no Holm adjustment and no verdict.
 
-### 6.4 The main question and the exploratory checks
+### 6.4 The two questions and the exploratory checks
 
-The study's **main question**, written down in advance (on 2026-11-24, before any run on real data): does each model
-beat `baseline`, and does it beat `spy`, after costs? Each model gets two tests, in the account after costs, one-sided
-("does it beat"): the monthly differences, the EWC t-test (6.1), and only the months after the model left the 4%
-start (its own-model months; SPY has no start, so only the model's counts). A model answers the question with yes
-only if both of its tests are significant. The two-sided p-value is printed beside each test for reference.
+- **The main question: does each model beat `spy`, after costs?** Each model gets one test against `spy`, in the
+  account after costs, one-sided ("does it beat"): the monthly differences, the EWC t-test (6.1), and only the months
+  after the model left the 4% start (its own-model months; SPY has no start, so only the model's counts). The
+  p-values are Holm-adjusted within the family `vs_spy`. **A model's answer to the main question is the verdict of
+  this one test.** The two-sided p-value is printed beside it for reference.
+- **The second question: does each model beat `baseline`, after costs?** The same test with the same rules, on the
+  months where both the model and the baseline trade their own model. It is judged on its own: Holm within its own
+  family `vs_baseline`, its own verdicts. It is not part of the answer to the main question, and no rule combines the
+  two answers.
 
 `blend` gets the same two comparisons, printed beside the others with raw one-sided p-values, in no family and with no
-verdict: it is not part of the main question.
+verdict: it is part of neither question.
 
-The question was fixed after practice runs on made-up markets and before any run on the real data set. Later practice runs on real prices (made-up prices only for companies no longer listed) with made-up company reports were run after the question was fixed and before any run on the real data set. Like any question
-written in 2026 it was written by people who know how the race years went, and the reports say so.
+**When the questions were set, said plainly.** The tests were fixed on 2026-11-24, before any run on the real data
+set, as two tests per model (against `baseline` and against `spy`, where a model answered yes only if both were
+significant). Practice runs on real prices (made-up prices only for companies no longer listed) with made-up company
+reports were then run. **On 2026-11-26, after those practice runs had been run and read**, SPY was made the main
+yardstick and the baseline became a second judged question. That choice was made knowing the practice results. No run
+on the real company reports had been made. Like any question written in 2026 it was written by people who know how the
+race years went, and the reports say so.
 
 **Exploratory** checks get raw p-values only and no verdict: each variant against its base model, each model against
 `baseline_present`, `blend` against `baseline` with financial firms removed from both, every comparison with
@@ -1055,11 +1067,12 @@ $`m/T < 0.05`$; a family that could never reach significance is marked "not avai
 An advantage is flagged **concentrated** when the best calendar year holds more than half of a positive total, or
 when leaving out one year turns the average to zero or below.
 
-Regime pairs: every model against `baseline` and `classic4`, `forest` and `mlp` also against `linear`, and each
+Regime pairs: every model against `spy`, `baseline` and `classic4`, `forest` and `mlp` also against `linear`, and each
 variant against its base model.
 
-Only the confirmatory family (`linear`, `forest` and `mlp` against `baseline`, by windows) is judged, as a secondary
-check; every other regime pair is exploratory. The windows were chosen after the fact, and the report says so.
+Only the confirmatory test (`linear`, `forest` and `mlp`, by windows) is judged, as a secondary check, once against
+each yardstick: against `spy` (family `regime_confirmatory_spy`) and against `baseline` (family `regime_confirmatory`),
+each with its own floor ($`1/T`$) and its own Holm adjustment; every other regime pair is exploratory. The windows were chosen after the fact, and the report says so.
 
 ### 6.6 What the models relied on
 
@@ -1107,8 +1120,12 @@ comparison. The summary gives the mean, its standard error ($`\mathrm{sd}/\sqrt{
 percentiles, the share of simulations that lose money and the share beating SPY and the baseline. Every simulated
 account also records its Sharpe and Sortino ratios.
 
-The history simulations need at least one finished month. The blend is outside the main question, so its bootstrap
-p-value is shown raw, outside the Holm adjustment of the simulations.
+In the history simulations each model also gets a block-bootstrap p-value of its monthly edge, from the same draws,
+against SPY (`p_boot_vs_spy`, Holm-adjusted over the models in `p_boot_holm_spy`) and against the baseline
+(`p_boot_vs_base`, `p_boot_holm`). These are a cross-check: the verdicts are those of 6.4.
+
+The history simulations need at least one finished month. The blend is outside both questions, so its bootstrap
+p-values are shown raw, outside the Holm adjustment of the simulations.
 
 ### 6.9 Sharpe-ratio statistics
 

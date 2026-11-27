@@ -242,6 +242,8 @@ def regime_pairs(names, monthly: dict) -> list[tuple[str, str]]:
     pairs = []
     for n in names:
         pairs += [(n, "baseline"), (n, "classic4")]
+        if "spy" in monthly and len(monthly["spy"]):
+            pairs.append((n, "spy"))
         if n in ("forest", "mlp") and "linear" in monthly:
             pairs.append((n, "linear"))
         if VARIANT_OF.get(n) in monthly:
@@ -287,14 +289,25 @@ def verdict(row) -> str:
     return NOT_SHOWN_VERDICT
 
 
-MAIN_FAMILIES = ("vs_baseline", "vs_spy")
-HOLM_FAMILIES = MAIN_FAMILIES + ("regime_confirmatory", "ff_alpha")
-EWC_FAMILIES = MAIN_FAMILIES + ("ff_alpha",)
+MAIN_FAMILIES = ("vs_spy",)
+SECOND_FAMILIES = ("vs_baseline",)
+QUESTION_FAMILIES = MAIN_FAMILIES + SECOND_FAMILIES
+MAIN_VERSUS, SECOND_VERSUS = ("spy",), ("baseline",)
+REGIME_FAMILIES = ("regime_confirmatory_spy", "regime_confirmatory")
+HOLM_FAMILIES = QUESTION_FAMILIES + REGIME_FAMILIES + ("ff_alpha",)
+EWC_FAMILIES = QUESTION_FAMILIES + ("ff_alpha",)
+
+
+def regime_family_name(versus: str) -> str:
+    return "regime_confirmatory" if versus == "baseline" else f"regime_confirmatory_{versus}"
+
+
 MAIN_CAVEAT = ("pre-registered before any run on the real data set, but after the "
-               "race period was known; " + arena_report.PRACTICE_RUNS + "; the one-sided p is "
+               "race period was known, as two tests per model (against the baseline and against "
+               "SPY); " + arena_report.PRACTICE_RUNS + "; " + arena_report.SPY_MAIN_CHANGE + "; the one-sided p is "
                "the test, the two-sided p is for reference only")
-SHOWN_NOTE = ("shown beside the main question, not part of it: raw one-sided p only, no Holm, "
-              "no verdict")
+SHOWN_NOTE = ("shown beside the two questions, not part of either: raw one-sided p only, "
+              "no Holm, no verdict")
 WINDOWS_WORDING = "windows pre-specified on known events (chosen after the fact)"
 TEST_COLUMNS = ("family", "racer", "versus", "book", "side", "mean", "t", "p", "p_two_sided", "months", "first_month",
                 "bound_lo", "bound_hi", "mde", "note", "p_holm", "significant", "verdict")
@@ -456,7 +469,7 @@ def importance_comparison(runs: dict, level: float, block: int, draws: int, seed
                                        "note"])
 
 
-def main_note(fin: dict, racer: str, versus: str, label: str | None, judged: bool) -> str:
+def main_note(fin: dict, racer: str, versus: str, label: str | None, judged: bool, question: str = "main") -> str:
     from reports.model_report import pct_plain
     a, b = fin.get(racer, {}), fin.get(versus, {})
     if versus == "spy":
@@ -465,7 +478,7 @@ def main_note(fin: dict, racer: str, versus: str, label: str | None, judged: boo
     else:
         shares = (f"financial firms: {pct_plain(a.get('picks'))} of {racer}'s picks, {pct_plain(b.get('picks'))} of "
                   f"{versus}'s, {pct_plain(b.get('universe'))} of the universe")
-    parts = ["main question; " + MAIN_CAVEAT if judged else SHOWN_NOTE, shares]
+    parts = [f"{question} question; " + MAIN_CAVEAT if judged else SHOWN_NOTE, shares]
     if label:
         parts.append(label)
     return "; ".join(parts)
@@ -490,6 +503,10 @@ AHEAD_ABOVE_CAP = ("ahead before costs and trades about as much as the baseline:
                    f"pay (above {BREAK_EVEN_CAP:.0f} bp)")
 BEHIND_ABOVE_CAP = ("behind before costs and trades about as much as the baseline: no cost level an account can pay "
                     "puts it ahead")
+BREAK_EVEN_LABEL = {"baseline": "break-even vs baseline", "spy": "break-even vs SPY"}
+SPY_AHEAD_ABOVE_CAP = ("ahead of SPY before costs and trades little: ahead at every cost an account can pay (above "
+                       f"{BREAK_EVEN_CAP:.0f} bp)")
+SPY_NO_TRADE = "ahead of SPY before costs and did not trade in these months: ahead at every cost"
 
 
 def break_even_value(g: float, d: float):
@@ -499,10 +516,19 @@ def break_even_value(g: float, d: float):
     return bps if bps <= BREAK_EVEN_CAP else "n/a"
 
 
-def break_even_note(g: float, d: float, months: int) -> str:
+def break_even_note(g: float, d: float, months: int, versus: str = "baseline") -> str:
     if not months:
         return "not available: no own-model month"
     if not (np.isfinite(g) and np.isfinite(d)):
+        return ""
+    if versus != "baseline":
+        if g > 0 and d <= 0:
+            return SPY_NO_TRADE if versus == "spy" else f"ahead before costs and trades less than {versus}: ahead at " \
+                "every cost"
+        if g <= 0:
+            return "behind before costs: no cost level puts it ahead"
+        if 1e4 * g / d > BREAK_EVEN_CAP:
+            return SPY_AHEAD_ABOVE_CAP if versus == "spy" else AHEAD_ABOVE_CAP
         return ""
     if g > 0 and d <= 0:
         return "ahead before costs and trades less than the baseline: ahead at every cost"
@@ -519,67 +545,94 @@ def break_even_note(g: float, d: float, months: int) -> str:
     return ""
 
 
-def break_even_rows(open_adj, close_adj, preds, racer_names, top_q, min_names, capital, owns) -> list[dict]:
-    out = []
+def monthly_turnover(trades: pd.DataFrame) -> pd.Series:
+    to = pd.Series(pd.to_numeric(trades["turnover"], errors="coerce").to_numpy(dtype=float),
+                   index=pd.DatetimeIndex(pd.to_datetime(trades["date"])) + pd.offsets.MonthEnd(0))
+    return to
+
+
+def break_even_from_series(racer: str, versus: str, gross: pd.Series, gross_versus: pd.Series, turnover: pd.Series,
+                           turnover_versus: pd.Series | None, owns: dict | None) -> dict:
+    g_ser = regimes.own_window((gross - gross_versus.reindex(gross.index)).dropna(), racer, versus, owns)
+    to = turnover.dropna() if turnover_versus is None else (turnover - turnover_versus).dropna()
+    common_months = g_ser.index.intersection(to.index)
+    g_ser, to = g_ser.loc[common_months], to.loc[common_months]
+    g, d = float(g_ser.mean()) if len(g_ser) else math.nan, float(to.mean()) if len(to) else math.nan
+    months = int(len(g_ser))
+    return {"racer": racer, "bps": BREAK_EVEN_LABEL.get(versus, f"break-even vs {versus}"),
+            "break_even_bps": break_even_value(g, d), "gross_diff_0bps": g, "turnover_diff": d, "months": months,
+            "first_month": str(g_ser.index.min().date()) if months else "",
+            "note": "report-only: no setting may change because of it",
+            "break_even_note": break_even_note(g, d, months, versus)}
+
+
+def break_even_rows(open_adj, close_adj, preds, racer_names, top_q, min_names, capital, owns,
+                    spy_monthly: pd.Series | None = None) -> list[dict]:
+    out, spy_rows = [], []
     base_eq, base_tr = run_account(open_adj, close_adj, picks_from_scores(preds["baseline"], top_q, min_names),
                                    capital, 0.0)
+    base_m, base_to = metrics.monthly_returns(base_eq), monthly_turnover(base_tr)
     for n in racer_names:
         if n == "baseline":
             continue
         eq, tr = run_account(open_adj, close_adj, picks_from_scores(preds[n], top_q, min_names), capital, 0.0)
-        gross = regimes.own_window((metrics.monthly_returns(eq) - metrics.monthly_returns(base_eq)).dropna(), n,
-                                   "baseline", owns)
-        to = (tr.set_index("date")["turnover"] - base_tr.set_index("date")["turnover"]).dropna()
-        to.index = pd.DatetimeIndex(to.index) + pd.offsets.MonthEnd(0)
-        common_months = gross.index.intersection(to.index)
-        gross, to = gross.loc[common_months], to.loc[common_months]
-        g, d = float(gross.mean()) if len(gross) else math.nan, float(to.mean()) if len(to) else math.nan
-        out.append({"racer": n, "bps": "break-even vs baseline", "break_even_bps": break_even_value(g, d),
-                    "gross_diff_0bps": g, "turnover_diff": d, "months": int(len(gross)),
-                    "first_month": str(gross.index.min().date()) if len(gross) else "",
-                    "note": "report-only: no setting may change because of it",
-                    "break_even_note": break_even_note(g, d, int(len(gross)))})
-    return out
+        gross, to = metrics.monthly_returns(eq), monthly_turnover(tr)
+        out.append(break_even_from_series(n, "baseline", gross, base_m, to, base_to, owns))
+        if spy_monthly is not None and len(spy_monthly):
+            spy_rows.append(break_even_from_series(n, "spy", gross, spy_monthly, to, None, owns))
+    return out + spy_rows
 
 
-def relative_growth(curves: dict, n: str, owns: dict | None) -> tuple[list[float], list[float], bool]:
+def relative_growth_monthly(racer_by_cost: dict, versus_by_cost: dict, n: str, versus: str,
+                            owns: dict | None) -> tuple[list[float], list[float], bool]:
     pts, g = [], []
-    for c in sorted({c for (_, c) in curves}):
-        if (n, c) not in curves or ("baseline", c) not in curves:
-            continue
-        ra, rb = metrics.monthly_returns(curves[(n, c)]), metrics.monthly_returns(curves[("baseline", c)])
+    for c in sorted(set(racer_by_cost) & set(versus_by_cost)):
+        ra, rb = racer_by_cost[c], versus_by_cost[c]
         if (1.0 + ra <= 0).any() or (1.0 + rb <= 0).any():
             return pts, g, True
         lr = (np.log1p(ra) - np.log1p(rb)).dropna()
-        lr = regimes.own_window(lr, n, "baseline", owns)
+        lr = regimes.own_window(lr, n, versus, owns)
         if len(lr):
             pts.append(c)
             g.append(float(lr.sum()))
     return pts, g, False
 
 
-def compounded_break_even(curves: dict, racer_names, owns: dict | None) -> dict:
-    out = {}
-    for n in racer_names:
-        if n == "baseline":
-            continue
-        pts, g, ruined = relative_growth(curves, n, owns)
-        if ruined or not pts or g[0] <= 0:
-            out[n] = "n/a"
-            continue
-        out[n] = f"> {pts[-1]:g}"
-        for (c0, g0), (c1, g1) in zip(zip(pts, g), zip(pts[1:], g[1:])):
-            if g0 > 0 >= g1:
-                out[n] = float(c0 + (c1 - c0) * g0 / (g0 - g1))
-                break
+def relative_growth(curves: dict, n: str, owns: dict | None) -> tuple[list[float], list[float], bool]:
+    racer = {c: metrics.monthly_returns(e) for (k, c), e in curves.items() if k == n}
+    base = {c: metrics.monthly_returns(e) for (k, c), e in curves.items() if k == "baseline"}
+    return relative_growth_monthly(racer, base, n, "baseline", owns)
+
+
+def compounded_value(pts: list, g: list, ruined: bool):
+    if ruined or not pts or g[0] <= 0:
+        return "n/a"
+    out = f"> {pts[-1]:g}"
+    for (c0, g0), (c1, g1) in zip(zip(pts, g), zip(pts[1:], g[1:])):
+        if g0 > 0 >= g1:
+            return float(c0 + (c1 - c0) * g0 / (g0 - g1))
     return out
 
 
-def compounded_note(curves: dict, n: str, owns: dict | None) -> str:
-    pts, g, ruined = relative_growth(curves, n, owns)
+def compounded_note_text(pts: list, g: list, ruined: bool) -> str:
     if ruined or len(pts) < 2 or g[0] > 0 or g[-1] <= 0:
         return ""
     return f"compounded: behind at {pts[0]:g} bp, ahead at {pts[-1]:g} bp (costs favour it)"
+
+
+def compounded_break_even(curves: dict, racer_names, owns: dict | None) -> dict:
+    return {n: compounded_value(*relative_growth(curves, n, owns)) for n in racer_names if n != "baseline"}
+
+
+def compounded_note(curves: dict, n: str, owns: dict | None) -> str:
+    return compounded_note_text(*relative_growth(curves, n, owns))
+
+
+def compounded_versus(racer_by_cost: dict, versus_by_cost: dict, n: str, versus: str,
+                      owns: dict | None) -> tuple[object, str]:
+    pts, g, ruined = relative_growth_monthly(racer_by_cost, versus_by_cost, n, versus, owns)
+    value = compounded_value(pts, g, ruined)
+    return value, (compounded_note_text(pts, g, ruined) if value == "n/a" else "")
 
 
 def arena_inputs(runs: dict, data: dict, race_cfg: dict, profile: str, root: Path) -> SimpleNamespace:
@@ -744,19 +797,28 @@ def arena_leaderboard(a: SimpleNamespace) -> None:
     a.leaderboard["universe_label"] = a.label or ""
 
 
+def question_yardsticks(race_cfg: dict) -> list[tuple[str, str]]:
+    main = race_cfg.get("main_test") or {}
+    if main:
+        names = list(main.get("versus") or MAIN_VERSUS) + list(main.get("second_versus") or ())
+    else:
+        names = list(MAIN_VERSUS + SECOND_VERSUS)
+    pairs = [(y, "main" if f"vs_{y}" in MAIN_FAMILIES else "second") for y in dict.fromkeys(names)]
+    return [p for p in pairs if p[1] == "main"] + [p for p in pairs if p[1] == "second"]
+
+
 RESEARCH_NOTE = "research book vs baseline: reference only, not judged"
-CLASSIC4_NOTE = "vs classic4: shown, not judged (the main question names the baseline and SPY)"
+CLASSIC4_NOTE = "vs classic4: shown, not judged (the two questions name SPY and the baseline)"
 MEMBER_NOTE = "blend vs its member: shown, not judged (the blend is outside the main question)"
 
 
 def arena_comparisons(a: SimpleNamespace) -> None:
     rows, monthly, book_m, owns, fin, idle = [], a.monthly, a.book_m, a.owns, a.fin, a.idle
-    versus = list((a.race_cfg.get("main_test") or {}).get("versus") or metrics.MAIN_YARDSTICKS)
-    for y in versus:
+    for y, question in question_yardsticks(a.race_cfg):
         for n in a.model_racers:
             judged = n != "blend"
             fam = f"vs_{y}" if judged else "exploratory"
-            note = main_note(fin, n, y, a.label, judged)
+            note = main_note(fin, n, y, a.label, judged, question)
             if y in monthly and len(monthly[y]):
                 rows.append(diff_row(fam, n, y, "account", monthly[n], monthly[y], "greater", note, owns, idle))
             else:
@@ -819,18 +881,19 @@ def arena_regimes(a: SimpleNamespace) -> None:
     if len(reg):
         tests_reg = reg.drop_duplicates(["book", "model", "versus", "scheme"])
         fam_cfg = a.race_cfg.get("regime_family", {})
-        conf_keys = {(m, fam_cfg.get("versus", "baseline"), fam_cfg.get("book", "account"), fam_cfg.get("scheme", "windows"))
-                     for m in fam_cfg.get("racers", [])}
+        yards = list(dict.fromkeys([fam_cfg.get("versus", "baseline")] + list(fam_cfg.get("also_versus", ["spy"]))))
+        conf_keys = {(m, y, fam_cfg.get("book", "account"), fam_cfg.get("scheme", "windows")): regime_family_name(y)
+                     for y in yards for m in fam_cfg.get("racers", [])}
         no_p = f"not available: fewer than two regimes with at least {regimes.MIN_MONTHS} months"
-        T = 0
+        T = {}
         for _, x in tests_reg.iterrows():
             key = (x["model"], x["versus"], x["book"], x["scheme"])
             months = int(reg[(reg["book"] == x["book"]) & (reg["model"] == x["model"]) & (reg["versus"] == x["versus"])
                              & (reg["scheme"] == x["scheme"])]["months"].sum())
-            fam = "regime_confirmatory" if key in conf_keys else "exploratory"
+            fam = conf_keys.get(key, "exploratory")
             has_p = bool(np.isfinite(float(x["p_equal"])))
-            if fam == "regime_confirmatory":
-                T = max(T, months)
+            if fam != "exploratory":
+                T[fam] = max(T.get(fam, 0), months)
                 note = f"{WINDOWS_WORDING}; " + ("circular-shift p; floor 1/T" if has_p else no_p)
             else:
                 note = "exploratory p (not adjusted; never called significant)" if has_p else no_p
@@ -840,8 +903,9 @@ def arena_regimes(a: SimpleNamespace) -> None:
                          "p_two_sided": math.nan, "months": months,
                          "first_month": str(first.date()) if first is not None else "",
                          "bound_lo": math.nan, "bound_hi": math.nan, "mde": math.nan, "note": note})
-        if T:
-            a.floors["regime_confirmatory"] = 1.0 / T
+        for fam, months in T.items():
+            if months:
+                a.floors[fam] = 1.0 / months
 
 
 def arena_adjust(a: SimpleNamespace) -> None:
@@ -893,12 +957,24 @@ def arena_costs(a: SimpleNamespace) -> None:
             cs.append({"racer": n, "bps": bps, "final_value": s["final_value"], "cagr": s["cagr"],
                        "sharpe": s["sharpe"], "sortino": s["sortino"], "total_costs": s["total_costs"]})
     comp = compounded_break_even(curves, a.racer_names, a.owns)
-    be = break_even_rows(a.open_adj, a.close_adj, a.preds, a.racer_names, a.top_q, a.min_names, a.capital, a.owns)
+    spy_m = a.monthly.get("spy")
+    spy_m = spy_m if spy_m is not None and len(spy_m) else None
+    be = break_even_rows(a.open_adj, a.close_adj, a.preds, a.racer_names, a.top_q, a.min_names, a.capital, a.owns,
+                         spy_m)
+    by_cost = {}
+    for (n, c), eq in curves.items():
+        by_cost.setdefault(n, {})[c] = metrics.monthly_returns(eq)
     for row in be:
-        row["break_even_bps_compounded"] = comp.get(row["racer"], "n/a")
+        if row["bps"] == BREAK_EVEN_LABEL["spy"]:
+            value, extra = compounded_versus(by_cost.get(row["racer"], {}), {c: spy_m for c in by_cost.get(
+                row["racer"], {})}, row["racer"], "spy", a.owns)
+            row["break_even_bps_compounded"] = value
+        else:
+            row["break_even_bps_compounded"] = comp.get(row["racer"], "n/a")
+            extra = compounded_note(curves, row["racer"], a.owns) if row["break_even_bps_compounded"] == "n/a" else ""
         note = row.pop("break_even_note")
         if row["break_even_bps_compounded"] == "n/a":
-            note = "; ".join(x for x in (note, compounded_note(curves, row["racer"], a.owns)) if x)
+            note = "; ".join(x for x in (note, extra) if x)
         row["break_even_note"] = note
     cs += be
     a.cost_table = pd.DataFrame(cs)
@@ -1002,9 +1078,12 @@ def run_arena(runs: dict, data: dict, race_cfg: dict, profile: str, root: Path =
             "sharpe": a.sharpe, "sharpe_tests": a.sharpe_tests, "never_own": a.never_own}
 
 
-MAIN_HEAD = ("main question (pre-registered before any run on the real data set): does each model beat the "
-             "baseline and SPY? account after costs, one-sided EWC t, Holm within each family, own-model months; "
-             "'significant' needs at least 32 months")
+MAIN_HEAD = ("main question (SPY made the main yardstick after the practice runs on real prices had "
+             "been run and read; the tests were first fixed before any run on the real data set): "
+             "does each model beat SPY? account after costs, one-sided EWC t, Holm within the family, own-model "
+             "months; 'significant' needs at least 32 months; a model's answer is this test's verdict alone")
+SECOND_HEAD = ("second question (judged on its own, not part of the main answer): does each model beat the "
+               "baseline? the same rules, Holm within its own family")
 NO_MAIN = "main question: no model racer in this arena (nothing to judge)"
 
 
