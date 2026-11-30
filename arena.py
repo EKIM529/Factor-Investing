@@ -13,7 +13,8 @@ import pandas as pd
 
 from common import explain, factors, metrics, regimes, security, sharpe, stats
 from common.reportkit import VARIANT_OF
-from common.simulator import picks_from_scores, research_book, run_account, summary
+from common.simulator import HedgePlan, picks_from_scores, research_book, run_account, summary
+from common.walkforward import account_end
 from reports import arena_report
 from reports.model_report import survivorship_label
 from reports.runinfo import data_folder, financial_flag, financial_shares
@@ -28,6 +29,34 @@ GAP_LABEL = ("estimated survivorship gap: universe replica minus RSP before its 
 
 class ArenaRefused(ValueError):
     pass
+
+
+HEDGE_NOTE = ("{names} hold cash and a SPY short set by the market-mood model: their accounts are not "
+              "always fully invested; the hedge-effect table shows the same picks fully invested")
+HEDGE_NO_IRX_NOTE = "^IRX (T-bill rate) not in the data: the cash of {names} earns 0"
+MEMBER_HEDGE_NOTE = "; the blend is traded fully invested, this member holds cash and a SPY short"
+
+
+def check_hedge_fee(runs: dict, race_cfg: dict) -> None:
+    fee = float((race_cfg.get("portfolio") or {}).get("borrow_fee_bps_year", 25.0))
+    for n, r in runs.items():
+        block = (r.get("meta") or {}).get("hedge")
+        if not block:
+            continue
+        got = block.get("borrow_fee_bps_year")
+        try:
+            same = abs(float(got) - fee) <= 1e-12
+        except (TypeError, ValueError):
+            same = False
+        if not same:
+            raise ArenaRefused(f"{n}: its run paid a SPY borrow fee of {got!r} bp a year, the race settings say "
+                               f"{fee:g}: re-run that racer")
+
+
+def hedge_plan_from_table(table: pd.DataFrame, fee: float) -> HedgePlan:
+    when = [pd.Timestamp(t) for t in table["date"]]
+    return HedgePlan({t: (float(s), float(h)) for t, s, h in zip(when, table["invested"], table["spy_short"])},
+                     {t: float(y) for t, y in zip(when, table["cash_yield"])}, float(fee))
 
 
 RESERVED_NAMES = ("blend", "value", "size", "momentum", "quality", "classic4", "baseline_present", "equal_weight",
@@ -567,7 +596,8 @@ def break_even_from_series(racer: str, versus: str, gross: pd.Series, gross_vers
 
 
 def break_even_rows(open_adj, close_adj, preds, racer_names, top_q, min_names, capital, owns,
-                    spy_monthly: pd.Series | None = None) -> list[dict]:
+                    spy_monthly: pd.Series | None = None, hedges: dict | None = None) -> list[dict]:
+    hedges = hedges or {}
     out, spy_rows = [], []
     base_eq, base_tr = run_account(open_adj, close_adj, picks_from_scores(preds["baseline"], top_q, min_names),
                                    capital, 0.0)
@@ -575,7 +605,8 @@ def break_even_rows(open_adj, close_adj, preds, racer_names, top_q, min_names, c
     for n in racer_names:
         if n == "baseline":
             continue
-        eq, tr = run_account(open_adj, close_adj, picks_from_scores(preds[n], top_q, min_names), capital, 0.0)
+        eq, tr = run_account(open_adj, close_adj, picks_from_scores(preds[n], top_q, min_names), capital, 0.0,
+                             hedge=hedges.get(n))
         gross, to = metrics.monthly_returns(eq), monthly_turnover(tr)
         out.append(break_even_from_series(n, "baseline", gross, base_m, to, base_to, owns))
         if spy_monthly is not None and len(spy_monthly):
@@ -635,6 +666,25 @@ def compounded_versus(racer_by_cost: dict, versus_by_cost: dict, n: str, versus:
     return value, (compounded_note_text(pts, g, ruined) if value == "n/a" else "")
 
 
+def arena_hedges(a: SimpleNamespace) -> None:
+    check_hedge_fee(a.runs, a.race_cfg)
+    fee = float(a.port.get("borrow_fee_bps_year", 25.0))
+    a.hedges = {}
+    for n, r in a.runs.items():
+        if not (r.get("meta") or {}).get("hedge"):
+            continue
+        if r.get("hedge") is None or not len(r["hedge"]):
+            raise ArenaRefused(f"{n}: the run was hedged, but its hedge schedule was not "
+                               "loaded")
+        a.hedges[n] = hedge_plan_from_table(r["hedge"], fee)
+    if a.hedges:
+        names = " and ".join(a.hedges)
+        a.notes.append(HEDGE_NOTE.format(names=names))
+        no_irx = [n for n in a.hedges if str(a.runs[n]["meta"]["hedge"].get("cash", "")).startswith("none")]
+        if no_irx:
+            a.notes.append(HEDGE_NO_IRX_NOTE.format(names=" and ".join(no_irx)))
+
+
 def arena_inputs(runs: dict, data: dict, race_cfg: dict, profile: str, root: Path) -> SimpleNamespace:
     a = SimpleNamespace(runs=runs, data=data, race_cfg=race_cfg, profile=profile, root=root, notes=[])
     empty = empty_runs(runs)
@@ -646,8 +696,19 @@ def arena_inputs(runs: dict, data: dict, race_cfg: dict, profile: str, root: Pat
     a.open_adj, a.close_adj = prices["open_adj"], prices["close_adj"]
     a.close_raw = prices["close"] if isinstance(prices.get("close"), pd.DataFrame) else a.close_adj
     a.dates = sorted(pd.to_datetime(next(iter(runs.values()))["preds"]["date"].unique()))
-    a.open_adj, a.close_adj = a.open_adj.loc[:a.dates[-1]], a.close_adj.loc[:a.dates[-1]]
-    a.close_raw = a.close_raw.loc[:a.dates[-1]]
+    try:
+        a.end = account_end(race_cfg, profile, a.dates[-1], a.close_adj.index)
+    except ValueError as e:
+        raise ArenaRefused(str(e)) from None
+    if profile == "full":
+        a.panel = a.panel[a.panel["date"] <= a.dates[-1]]
+    other_end = sorted(n for n, r in runs.items() if ((r.get("meta") or {}).get("decisions") or {}).get("account_end")
+                       not in (None, str(a.end.date())))
+    if other_end:
+        raise ArenaRefused(f"the arena refuses to compare these runs: their accounts do not end on {a.end.date()}, the "
+                           f"race's end day ({', '.join(other_end)}): re-run the racers on the current data")
+    a.open_adj, a.close_adj = a.open_adj.loc[:a.end], a.close_adj.loc[:a.end]
+    a.close_raw = a.close_raw.loc[:a.end]
     a.port = race_cfg.get("portfolio", {})
     a.top_q = float(a.port.get("top_quantile", 0.20))
     a.min_names = int(race_cfg.get(profile, {}).get("min_names", a.port.get("min_names", 20))) if profile != "full" \
@@ -659,6 +720,7 @@ def arena_inputs(runs: dict, data: dict, race_cfg: dict, profile: str, root: Pat
     if a.rf is None:
         a.notes.append("^IRX (T-bill rate) not in the data: every Sharpe and Sortino ratio is on raw returns, not in "
                        "excess of the T-bill rate")
+    arena_hedges(a)
     if profile != "full":
         for r in runs.values():
             im = r["importance_monthly"]
@@ -700,10 +762,13 @@ def hole_notes(curves_bh: dict) -> list[str]:
 
 
 def arena_race(a: SimpleNamespace) -> None:
-    a.accounts, a.trades, a.books, picks_of = {}, {}, {}, {}
+    a.accounts, a.trades, a.books, picks_of, a.unhedged = {}, {}, {}, {}, {}
     for n, p in a.preds.items():
         picks_of[n] = picks_from_scores(p, a.top_q, a.min_names)
-        a.accounts[n], a.trades[n] = run_account(a.open_adj, a.close_adj, picks_of[n], a.capital, a.cost)
+        a.accounts[n], a.trades[n] = run_account(a.open_adj, a.close_adj, picks_of[n], a.capital, a.cost,
+                                                 hedge=a.hedges.get(n))
+        if n in a.hedges:
+            a.unhedged[n] = run_account(a.open_adj, a.close_adj, picks_of[n], a.capital, a.cost)[0]
         a.books[n] = research_book(a.open_adj, a.close_adj, p, a.top_q, a.cost)
     fin_flag, a.fin_source = financial_flag(a.panel)
     a.fin = {n: financial_shares(a.panel, pk) for n, pk in picks_of.items()}
@@ -735,7 +800,7 @@ def arena_race(a: SimpleNamespace) -> None:
     a.never_own = [n for n in a.runs if n != "baseline" and owns[n] is None]
     a.idle = {}
     for n in a.never_own:
-        owns[n] = a.dates[-1]
+        owns[n] = a.end
         a.idle[n] = f"{n} never traded a model of its own (it held the 4% start all race)"
         a.notes.append(f"{a.idle[n]}: it is not judged; its account is the baseline's")
     if a.blend_ok:
@@ -743,7 +808,7 @@ def arena_race(a: SimpleNamespace) -> None:
         owns["blend"] = max(firsts) if firsts else None
         idle_members = [m for m in a.members if m in a.never_own]
         if idle_members:
-            owns["blend"] = a.dates[-1]
+            owns["blend"] = a.end
             a.idle["blend"] = (f"the blend's member {idle_members[0]} never traded a model of its own (it held the 4% "
                                "start all race)")
             a.notes += [f"blend: its member {m} never traded a model of its own, so the blend has no own-model month"
@@ -836,8 +901,8 @@ def arena_comparisons(a: SimpleNamespace) -> None:
             if m == "baseline":
                 continue
             for book, ser in (("account", monthly), ("research", book_m)):
-                rows.append(diff_row("exploratory", "blend", m, book, ser["blend"], ser[m], "greater", MEMBER_NOTE,
-                                     owns, idle))
+                rows.append(diff_row("exploratory", "blend", m, book, ser["blend"], ser[m], "greater",
+                                     MEMBER_NOTE + (MEMBER_HEDGE_NOTE if m in a.hedges else ""), owns, idle))
     for n in a.model_racers:
         rows.append(diff_row("exploratory", n, "baseline_present", "account", monthly[n], monthly["baseline_present"],
                              note="exploratory yardstick baseline_present; raw p only",
@@ -951,7 +1016,7 @@ def arena_costs(a: SimpleNamespace) -> None:
             if n in [r["racer"] for r in cs if r["bps"] == bps]:
                 continue
             eq, tr = run_account(a.open_adj, a.close_adj, picks_from_scores(a.preds[n], a.top_q, a.min_names),
-                                 a.capital, float(bps))
+                                 a.capital, float(bps), hedge=a.hedges.get(n))
             curves[(n, float(bps))] = eq
             s = summary(eq, tr, a.rf)
             cs.append({"racer": n, "bps": bps, "final_value": s["final_value"], "cagr": s["cagr"],
@@ -960,7 +1025,7 @@ def arena_costs(a: SimpleNamespace) -> None:
     spy_m = a.monthly.get("spy")
     spy_m = spy_m if spy_m is not None and len(spy_m) else None
     be = break_even_rows(a.open_adj, a.close_adj, a.preds, a.racer_names, a.top_q, a.min_names, a.capital, a.owns,
-                         spy_m)
+                         spy_m, a.hedges)
     by_cost = {}
     for (n, c), eq in curves.items():
         by_cost.setdefault(n, {})[c] = metrics.monthly_returns(eq)
@@ -978,6 +1043,66 @@ def arena_costs(a: SimpleNamespace) -> None:
         row["break_even_note"] = note
     cs += be
     a.cost_table = pd.DataFrame(cs)
+
+
+HEDGE_EFFECT_COLUMNS = ("racer", "period", "months", "final_hedged", "final_unhedged", "mean_diff", "months_helped",
+                        "worst_hedged", "worst_unhedged", "mdd_hedged", "mdd_unhedged", "mean_invested",
+                        "mean_spy_short", "borrow_fees", "interest")
+
+
+def _path_drawdown(returns: np.ndarray) -> float:
+    if not len(returns):
+        return math.nan
+    path = np.r_[1.0, np.cumprod(1.0 + returns)]
+    return float((path / np.maximum.accumulate(path) - 1.0).min())
+
+
+def hedge_effect_rows(racer: str, hedged: pd.Series, unhedged: pd.Series, trades: pd.DataFrame, owns: dict,
+                      capital: float) -> list[dict]:
+    both = pd.concat({"h": hedged, "u": unhedged}, axis=1).dropna()
+    both = metrics.own_window(both, racer, "baseline", owns)
+    months = pd.DatetimeIndex(both.index)
+    fills = pd.DatetimeIndex(pd.to_datetime(trades["date"])) + pd.offsets.MonthEnd(0) if len(trades) \
+        else pd.DatetimeIndex([])
+    tail = trades.attrs.get("hedge_tail", {}) if len(trades) else {}
+    interest, fees = (np.r_[trades[c].to_numpy(dtype=float)[1:], float(tail.get(c, 0.0))] if len(trades)
+                      else np.zeros(0) for c in ("interest", "borrow_fee"))
+    per = pd.DataFrame({"invested": trades["invested"].to_numpy(dtype=float) if len(trades) else [],
+                        "spy_short": trades["spy_short"].to_numpy(dtype=float) if len(trades) else [],
+                        "interest": interest, "borrow_fee": fees}, index=fills).reindex(months)
+    windows = regimes.window_labels(months).to_numpy() if len(months) else np.array([], dtype=object)
+    periods = [("own months", np.ones(len(months), bool))]
+    periods += [(str(y), months.year == y) for y in sorted(set(months.year))]
+    periods += [(label, windows == name) for label, name in (("2020 window", "covid_2020"),
+                                                             ("2022 window", "hikes_2022"))]
+    rows = []
+    for label, keep in periods:
+        keep = np.asarray(keep, dtype=bool)
+        if label != "own months" and not keep.any():
+            continue
+        rh, ru = both["h"].to_numpy()[keep], both["u"].to_numpy()[keep]
+        got = per[keep]
+        n = int(keep.sum())
+        rows.append({"racer": racer, "period": label, "months": n,
+                     "final_hedged": float(capital * np.prod(1.0 + rh)) if n else math.nan,
+                     "final_unhedged": float(capital * np.prod(1.0 + ru)) if n else math.nan,
+                     "mean_diff": float((rh - ru).mean()) if n else math.nan,
+                     "months_helped": int((rh > ru).sum()),
+                     "worst_hedged": float(rh.min()) if n else math.nan,
+                     "worst_unhedged": float(ru.min()) if n else math.nan,
+                     "mdd_hedged": _path_drawdown(rh), "mdd_unhedged": _path_drawdown(ru),
+                     "mean_invested": float(got["invested"].mean()) if n else math.nan,
+                     "mean_spy_short": float(got["spy_short"].mean()) if n else math.nan,
+                     "borrow_fees": float(got["borrow_fee"].sum()), "interest": float(got["interest"].sum())})
+    return rows
+
+
+def arena_hedge_effect(a: SimpleNamespace) -> None:
+    rows = []
+    for n in a.hedges:
+        rows += hedge_effect_rows(n, a.monthly[n], metrics.monthly_returns(a.unhedged[n]), a.trades[n], a.owns,
+                                  a.capital)
+    a.hedge_effect = pd.DataFrame(rows, columns=list(HEDGE_EFFECT_COLUMNS))
 
 
 SHARPE_NOTE = "exploratory: raw p only, no Holm adjustment, never called significant"
@@ -1063,6 +1188,7 @@ def run_arena(runs: dict, data: dict, race_cfg: dict, profile: str, root: Path =
     arena_regimes(a)
     arena_adjust(a)
     arena_costs(a)
+    arena_hedge_effect(a)
     arena_sharpe(a)
     ex = race_cfg.get("explain", {})
     imp = importance_comparison(runs, float(ex.get("interval_level", 0.90)), int(ex.get("interval_block_months", 12)),
@@ -1071,11 +1197,12 @@ def run_arena(runs: dict, data: dict, race_cfg: dict, profile: str, root: Path =
             "cost": a.cost_table, "importance": imp, "gap": a.gap, "notes": a.notes, "accounts": a.accounts,
             "curves_bh": a.curves_bh, "replica": a.replica, "books": a.books, "monthly": a.monthly,
             "book_monthly": a.book_m, "runs": runs, "racers": a.racer_names,
-            "members": a.members if a.blend_ok else [], "dates": a.dates,
+            "members": a.members if a.blend_ok else [], "dates": a.dates, "end": a.end,
             "coverage_label": survivorship_label(data.get("coverage")), "floors": a.floors, "preds": a.preds,
             "rf": a.rf, "open_adj": a.open_adj, "close_adj": a.close_adj, "top_q": a.top_q, "min_names": a.min_names,
             "capital": a.capital, "financial": a.fin, "financial_source": a.fin_source,
-            "sharpe": a.sharpe, "sharpe_tests": a.sharpe_tests, "never_own": a.never_own}
+            "sharpe": a.sharpe, "sharpe_tests": a.sharpe_tests, "never_own": a.never_own,
+            "hedge_effect": a.hedge_effect, "hedges": a.hedges}
 
 
 MAIN_HEAD = ("main question (SPY made the main yardstick after the practice runs on real prices had "

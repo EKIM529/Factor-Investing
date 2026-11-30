@@ -12,8 +12,11 @@ from common.registry import draw
 from common.start import start_scores
 from common.walkforward import (HOLD_REASON, choose_candidate, monthly_rank_ic, recency_weights, score_candidate,
                                 with_previous)
+from models import hedge
 
 NET_KEYS = ("hidden", "dropout", "lr")
+COLD_MIN_EPOCHS = 3
+WARM_MIN_EPOCHS = 1
 
 
 def paired_se(a, b) -> float:
@@ -38,8 +41,8 @@ def _pooled_monthly_ic(pred_blocks, y_blocks, month_blocks) -> np.ndarray:
     return np.concatenate(parts) if parts else np.zeros(0)
 
 
-def stage2_epochs(best_epoch: int, n_stage1: int, n_full: int) -> int:
-    return max(3, int(round(best_epoch * n_stage1 / max(n_full, 1))))
+def stage2_epochs(best_epoch: int, n_stage1: int, n_full: int, floor: int = COLD_MIN_EPOCHS) -> int:
+    return max(int(floor), int(round(best_epoch * n_stage1 / max(n_full, 1))))
 
 
 class Net(nn.Module):
@@ -65,10 +68,13 @@ def _predict(net: nn.Module, X: np.ndarray, batch: int = 65536) -> np.ndarray:
     return np.concatenate(out).astype(np.float64) if out else np.zeros(0)
 
 
-def train_net(X, y, w, hp: dict, seed: int, epochs: int, val=None, patience: int = 6, batch: int = 1024):
+def train_net(X, y, w, hp: dict, seed: int, epochs: int, val=None, patience: int = 6, batch: int = 1024,
+              init_state=None):
     torch.manual_seed(seed)
     gen = torch.Generator().manual_seed(seed)
     net = Net(X.shape[1], hp["hidden"], hp["dropout"])
+    if init_state is not None:
+        net.load_state_dict(init_state)
     opt = torch.optim.Adam(net.parameters(), lr=hp["lr"])
     Xt, yt = torch.from_numpy(np.ascontiguousarray(X, np.float32)), torch.from_numpy(np.ascontiguousarray(y, np.float32))
     wt = torch.ones_like(yt) if w is None else torch.from_numpy(np.ascontiguousarray(w, np.float32))
@@ -98,23 +104,45 @@ def train_net(X, y, w, hp: dict, seed: int, epochs: int, val=None, patience: int
     return net, best_epoch, curve
 
 
+def _shapes(state) -> dict:
+    return {k: tuple(v.shape) for k, v in state.items()}
+
+
 class MLPRacer(FactorModel):
     name = "mlp"
+    warm_start: bool = False
+    hedge_rule: str | None = None
+    _stage1_state: dict | None = None
+    _chain_fits: int = 0
 
     def __init__(self, grid: list[dict], seeds=(0, 1, 2), max_epochs: int = 40, threads: int = 4,
                  inner_val_months: int = 12, patience: int = 6, batch: int = 1024, draws: int | None = None,
-                 seed: int = 0, probe_rows: int = 4096):
+                 seed: int = 0, probe_rows: int = 4096, warm_start: bool = False, hedge_rule: str | None = None):
         torch.set_num_threads(threads)
         torch.use_deterministic_algorithms(True)
         self.grid, self.seeds, self.max_epochs, self.inner_val = grid, tuple(seeds), max_epochs, inner_val_months
         self.patience, self.batch, self.draws, self.seed, self.probe_rows = patience, batch, draws, seed, probe_rows
         self.nets, self.params, self.curves, self._probe = [], {}, [], None
+        if hedge_rule is not None and hedge_rule not in hedge.RULES:
+            raise ValueError(f"hedge rule {hedge_rule!r} is not one of {sorted(hedge.RULES)}")
+        self.warm_start, self.hedge_rule = bool(warm_start), hedge_rule
+        self._stage1_state, self._chain_fits = None, 0
 
-    def _early_stopped(self, X, y, w, month, y_raw, hp, seed):
+    def _early_stopped(self, X, y, w, month, y_raw, hp, seed, init_state=None):
         cut = month.max() - self.inner_val
         a, b = month <= cut, month > cut
         return train_net(X[a], y[a], None if w is None else w[a] / w[a].mean(), hp, seed, self.max_epochs,
-                         val=(X[b], y_raw[b], month[b]), patience=self.patience, batch=self.batch)
+                         val=(X[b], y_raw[b], month[b]), patience=self.patience, batch=self.batch,
+                         init_state=init_state)
+
+    def _chain_ready(self, d_in: int, hidden) -> tuple[bool, str | None]:
+        if not self.warm_start or self._stage1_state is None or len(self.nets) != len(self.seeds):
+            return False, None
+        with torch.random.fork_rng(devices=[]):
+            want = _shapes(Net(d_in, hidden).state_dict())
+        if any(_shapes(n.state_dict()) != want for n in self.nets) or _shapes(self._stage1_state) != want:
+            return False, "network shape changed"
+        return True, None
 
     def _fold_inputs(self, data: TrainData, tr, va):
         return data.X[tr], data.X[va]
@@ -160,11 +188,15 @@ class MLPRacer(FactorModel):
     def fit(self, data: TrainData, params, as_of):
         t0 = time.perf_counter()
         hp = {k: params[k] for k in NET_KEYS}
-        _, best_epoch, curve = self._early_stopped(data.X, data.y, data.weight, data.month, data.y_raw, hp, self.seeds[0])
+        warm, restart = self._chain_ready(data.X.shape[1], hp["hidden"])
+        stage1, best_epoch, curve = self._early_stopped(data.X, data.y, data.weight, data.month, data.y_raw, hp,
+                                                        self.seeds[0], init_state=self._stage1_state if warm else None)
         n_stage1 = int(np.count_nonzero(data.month <= data.month.max() - self.inner_val))
-        epochs = stage2_epochs(best_epoch, n_stage1, len(data.y))
-        nets = [train_net(data.X, data.y, data.weight, hp, s, epochs, patience=self.patience,
-                          batch=self.batch)[0] for s in self.seeds]
+        epochs = stage2_epochs(best_epoch, n_stage1, len(data.y),
+                               floor=WARM_MIN_EPOCHS if warm else COLD_MIN_EPOCHS)
+        nets = [train_net(data.X, data.y, data.weight, hp, s, epochs, patience=self.patience, batch=self.batch,
+                          init_state=self.nets[k].state_dict() if warm else None)[0]
+                for k, s in enumerate(self.seeds)]
         latest = np.flatnonzero(data.month > data.month.max() - 12)
         probe_X = data.X[latest[np.linspace(0, latest.size - 1, min(latest.size, self.probe_rows)).astype(int)]]
         probe = np.array([_predict(n, probe_X) for n in nets])
@@ -174,6 +206,12 @@ class MLPRacer(FactorModel):
         params_out = {**hp, "epochs": int(best_epoch), "epochs_stage2": int(epochs), "half_life": params.get("half_life")}
         if not np.isfinite(np.asarray(curve, dtype=float)).any():
             params_out["epochs_fallback"] = True
+        if self.warm_start:
+            params_out |= {"warm": bool(warm), "chain_fit": self._chain_fits + 1 if warm else 1}
+            if restart:
+                params_out["warm_restart"] = restart
+            self._stage1_state = copy.deepcopy(stage1.state_dict())
+            self._chain_fits = params_out["chain_fit"]
         self.nets, self._probe, self.params, self.curves = nets, probe_X, params_out, curve
         return FitInfo(self.name, as_of, len(data.y), self.params, time.perf_counter() - t0)
 
@@ -182,6 +220,13 @@ class MLPRacer(FactorModel):
 
     def on_decision(self, as_of, market=None):
         self._decision = as_of
+
+    def exposure(self, as_of, market=None) -> dict | None:
+        if self.hedge_rule is None:
+            return None
+        if market is None or len(market.month) == 0:
+            raise ValueError(f"{self.name}: {hedge.NEED_SPY}")
+        return hedge.exposure_row(market, self.hedge_rule, str(as_of))
 
     def _decision_extra(self) -> dict:
         return {}
@@ -212,7 +257,8 @@ class MLPRacer(FactorModel):
         return {**self.params, "val_ic_curve": [float(c) for c in self.curves],
                 "seed_dispersion": list(self.__dict__.get("dispersion", [])),
                 "settings": {"seeds": list(self.seeds), "max_epochs": int(self.max_epochs),
-                             "inner_val_months": int(self.inner_val)}}
+                             "inner_val_months": int(self.inner_val)}
+                | ({"warm_start": True} if self.warm_start else {})}
 
 
 def seed_dispersion(each: np.ndarray) -> dict:

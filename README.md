@@ -12,7 +12,7 @@ tests, whether learning from data beats a simple equal-weight recipe, and beats 
 | **Universe** | the S&P 500 members on each date, including companies that later left the index |
 | **Inputs** | 25 features per stock: value, quality, momentum, low risk, payout, growth, size, reversal, liquidity |
 | **Portfolio** | USD 1,000,000 in the top 20% by score, equal weights, bought at the next day's open, 10 bp per trade |
-| **Schedule** | a decision at every month-end from 2016-10-31; no model ever sees the future |
+| **Schedule** | fixed: a decision at every month-end trading day from 31 October 2016 to 30 September 2026; money invested from 1 November 2016 to 30 October 2026 (ten years); no model ever sees the future |
 | **Racers** | `baseline`, `linear`, `forest`, `forest_gb`, `mlp`, `mlp_regime`, `blend` |
 | **Main question** | does each model beat the S&P 500 fund (SPY) after costs? A second judged question: does each model beat the equal-weight `baseline`? (`blend` is shown beside them, not judged) |
 
@@ -67,8 +67,8 @@ The models ("racers"):
 | `linear` | a weighted sum of the 25 ranks, weights learned by Lasso or Ridge regression | straight-line effects | every month | every 12 months |
 | `forest` | 300 decision trees, each grown on a random half-size sample of the rows (drawn with replacement), answers averaged | curves and interactions | every 3 months | every 12 months |
 | `forest_gb` | trees added one at a time, each fixing what the earlier ones got wrong | curves and interactions | every 3 months | every 12 months |
-| `mlp` | a small neural network, three copies from different random starts, averaged | smooth curves and interactions | every 3 months | every 12 months |
-| `mlp_regime` | `mlp` plus the probability that the market is in a "stress" state | the above, by market mood | every 3 months | every 12 months |
+| `mlp` | a big neural network (two layers of 1,024 units), three copies from different random starts, averaged; each retraining continues from the last one's weights, and it may hold cash and a SPY short | smooth curves and interactions | every 3 months | every 12 months |
+| `mlp_regime` | `mlp` plus the probability that the market is in a "stress" state as one more input (the same cash and SPY short as `mlp`) | the above, by market mood | every 3 months | every 12 months |
 | `blend` | each month, the average of the ranks given by `linear`, `forest` and `mlp`; shown for comparison, not part of the main question | through its members | — | — |
 
 `forest_gb` and `mlp_regime` are variants: they are not members of `blend`, but each is a model of the main question
@@ -270,8 +270,10 @@ $`\tau_t = \sum_i \lvert T_i - H_i \rvert / V`$.
 </details>
 
 > **Why long-only, equal-weight, next-open.** It is the simplest portfolio a real investor could run with no
-> short-selling and no optimizer, so differences between models come from their scores, not from portfolio
-> construction.
+> optimizer, so differences between models come from their scores, not from portfolio construction. Every model is
+> long-only and fully invested in this way, with one exception: the two networks, `mlp` and `mlp_regime`, alone may
+> hold part of the account in cash and sell SPY short as a hedge (5.5). They are never net short at a monthly
+> rebalance and never leveraged. Every other racer stays long-only.
 
 ### 3.6 The long-short research portfolio (the academic test)
 
@@ -315,8 +317,8 @@ is cash on the first decision date and buys at the next trading day's open.
 
 ### 3.8 Performance measures
 
-Every curve ends at the last decision date, so a month still running when the data end is never counted as a
-whole month. For the account ($`E_d`$ = account value on day $`d`$, $`r_d`$ = daily return, $`Y`$ = years):
+Every curve ends on the race's last day, 30 October 2026, so a month still running is never counted as a whole
+month. For the account ($`E_d`$ = account value on day $`d`$, $`r_d`$ = daily return, $`Y`$ = years):
 
 | Measure | Formula | What it tells you |
 |---|---|---|
@@ -708,12 +710,14 @@ permutation importance on 5,000 rows, for display only.
 > Racing both shows whether the second tree philosophy adds anything. Its comparison with `forest` is exploratory; it is
 > not part of `blend`.
 
-### 5.5 `mlp`: a small neural network
+### 5.5 `mlp`: a big neural network that keeps learning, with cash and a SPY hedge
 
-**In plain words.** A neural network takes a stock's 25 ranks, passes them through one or two layers of simple
-units, and returns one score. It can bend effects into smooth curves and let features work together. That freedom is
-also its risk with noisy data, so it is held back in four ways: small size, dropout, early stopping and averaging
-over seeds.
+**In plain words.** A neural network takes a stock's 25 ranks, passes them through two layers of simple units, and
+returns one score. It can bend effects into smooth curves and let features work together. That freedom is also its
+risk with noisy data, so it is held back in four ways: dropout, early stopping, averaging over seeds and a
+validation score that only looks at later months. The network always has the same size, about 1.08 million weights.
+At every retraining it starts from the weights of the last one. It can also keep part of the account in cash and
+sell SPY short. Both are described below, with their limits.
 
 <details>
 <summary><b>▸ Formulas</b>: the network and its training (Adam)</summary>
@@ -727,7 +731,7 @@ h^{(\ell)} = \mathrm{Dropout}_p\!\Big(\mathrm{SiLU}\big(W_\ell\,h^{(\ell-1)} + b
 \mathrm{SiLU}(u) = \frac{u}{1 + e^{-u}}
 ```
 
-Hidden layers: (32), (64, 32) or (128, 64). SiLU is a smooth version of the ReLU unit (Hendrycks and Gimpel 2016;
+Hidden layers: (1024, 1024), 1,077,249 weights with 25 inputs (1,078,273 with the 26 inputs of `mlp_regime`). SiLU is a smooth version of the ReLU unit (Hendrycks and Gimpel 2016;
 Elfwing, Uchibe and Doya 2018). Dropout sets each hidden unit to zero with probability $`p`$ during training and
 rescales the rest by $`1/(1-p)`$, so the network cannot rely on any single unit (Srivastava et al. 2014); it is off
 when scoring.
@@ -752,18 +756,30 @@ with learning rate $`\eta`$ = 0.001 or 0.0003 and $`g_k`$ the gradient of $`\mat
 1. *Find the training length.* Train on the window minus its last 12 months; after every epoch compute the rank IC
    on those 12 later months; keep the best epoch $`E^{*}`$ (an improvement must exceed $`10^{-4}`$) and stop after 6
    epochs without improvement, at most 40 (early stopping, Prechelt 1998).
-2. *Train for real.* Retrain on the whole window for
+2. *Train for real.* Train on the whole window for
 
    ```math
-   E_2 = \max\Big(3,\ \mathrm{round}\big(E^{*} \cdot n_1 / n\big)\Big)
+   E_2 = \max\Big(F,\ \mathrm{round}\big(E^{*} \cdot n_1 / n\big)\Big)
    ```
 
    epochs ($`n_1`$ = rows in stage 1, $`n`$ = all rows), which keeps stage 1's number of optimizer steps, from three
-   random seeds. The score is the **average of the three networks** (Hansen and Salamon 1990).
+   seeds. The floor $`F`$ is 3 epochs for a network that starts from random weights (the first fit of a race) and 1
+   epoch for a warm one. The score is the **average of the three networks** (Hansen and Salamon 1990).
 
-**Tuning.** 3 sizes × 2 dropout rates (0.1, 0.3) × 2 learning rates × 2 recency weightings = 24 combinations; 6 are
-drawn plus last year's winner; each is trained by stage 1 on every fold and scored on the fold's validation months.
-"Simpler" = fewer hidden units, then more dropout, then equal weights.
+**Warm start: learning carried from one retraining to the next.** Four chains of weights are kept: the three networks
+of step 2 (seeds 0, 1, 2) and the early-stopping network of step 1 (its own chain, because the three networks have
+already trained on most of the months, 9 of 12, that step 1 checks). At every fit after the first, each chain continues from its last
+weights. Only the weights carry: Adam starts afresh at every fit, and no data or score is stored. The yearly tuning
+does not use the chains: every candidate is trained from fresh weights, because a warm network has already seen the
+validation months of every fold. When a re-tune keeps the 4% composite for a year, the chains pause and continue
+afterwards. What it can carry is what earlier windows taught the network, adjusted with the months that became known
+since. It cannot carry any month after the decision, anything from the simulations (which train nothing), or a memory of
+a market regime. A warm network makes more passes over old months, which raises the risk of fitting noise; early
+stopping is the guard, not a cure. The settings chosen on fresh networks may not be the best for warm ones.
+
+**Tuning.** 2 dropout rates (0.1, 0.3) × 2 learning rates × 2 recency weightings = 8 combinations (the size is fixed);
+6 are drawn plus last year's winner; each is trained by stage 1 from fresh weights on every fold and scored on the
+fold's validation months. "Simpler" = more dropout, then equal weights.
 
 **The baseline floor.** After choosing a network, the re-tune compares it with the baseline composite on the same 36
 validation months:
@@ -775,6 +791,36 @@ validation months:
 
 If $`\Delta > \mathrm{SE}_{\mathrm{paired}}`$ the model holds the baseline composite until the next re-tune (12 months
 later), and the chosen network is scored again then.
+
+**Cash and a SPY hedge.** Each month $`t`$ the model asks the market-mood model (5.6) for $`p_t`$, the filtered
+probability that the market is in its stressed state, fitted on SPY's returns up to month $`t`$. It sets the market
+exposure to $`1 - p_t`$ with two moves of the same size:
+
+```math
+s_t = \sqrt{1 - p_t}, \qquad h_t = 1 - s_t, \qquad \text{net market exposure} = s_t\,(1 - h_t) = 1 - p_t
+```
+
+where $`s_t`$ is the share of the account in the stock picks (the rest is cash, earning the 3-month Treasury-bill
+rate known at the decision) and $`h_t`$ is the SPY short as a share of the stock holdings:
+
+| $`p`$ | cash | SPY short (of the stocks) | SPY short (of the account) | net exposure |
+|---|---|---|---|---|
+| 0.1 | 5.1% | 5.1% | 4.9% | 90% |
+| 0.5 | 29.3% | 29.3% | 20.7% | 50% |
+| 0.9 | 68.4% | 68.4% | 21.6% | 10% |
+
+At every monthly rebalance the account is never net short, never leveraged, and the short is at most 25% of the
+account. Trades in both legs pay the same cost per trade; the borrowed SPY costs 0.25% a year; the short's proceeds earn
+nothing. In the first months, while the model still trades the 4% composite, and in the months of a hold, the account
+is fully invested. A month in which the mood model reports that its own fit looks broken, or gives no number, counts as
+"don't know": $`p_t = 0.5`$. The model's account is the hedged account; the same picks fully invested are reported
+beside it.
+
+**What the hedge cannot do.** It costs return when the market rises (cash earns less, and a SPY short loses when SPY
+rises). The mood model reads volatility, not direction, so it can miss a short storm and it calls sharp rebounds
+"stressed". The size, the warm start and the hedge were chosen after the practice markets on real prices had been
+run and read, and the mood model's record on real SPY returns was known when the rule was chosen: it is not out of
+sample the way the stock picks are, and the tests of the two networks judge the network and its hedge together.
 
 **Seed agreement.** Each month the model records how far apart the three networks' scores are.
 
@@ -800,7 +846,9 @@ on a sample of the latest training year.
 **In plain words.** The same network and rules as `mlp`, with a 26th input: the probability that the stock market is
 currently in a high-volatility "stress" state. The idea is that which factors work may depend on the market's mood
 (for example, momentum often suffers in sharp rebounds). The probability comes from a **hidden Markov model** (HMM)
-fitted on SPY's monthly returns (Hamilton 1989).
+fitted on SPY's monthly returns (Hamilton 1989). The same cash and SPY hedge as `mlp` is steered by this same
+probability, so the two racers differ mainly in their picks. A month in which the mood model's fit looks broken
+counts as "don't know" for the hedge (probability 0.5); the extra input of the network itself is unchanged.
 
 <details>
 <summary><b>▸ Formulas</b>: the hidden Markov model, its filtered probability, Baum-Welch fitting</summary>
@@ -895,7 +943,7 @@ Ranks put the three models on one scale (their raw scores have different units).
 | `linear` | straight-line effects | L1 or L2 penalty | absolute standardized weights |
 | `forest` | thresholds, curves, interactions | averaging, shallow trees, large leaves, half-samples | impurity decrease (in sample) |
 | `forest_gb` | thresholds, curves, interactions | learning rate, few leaves, L2, few rounds | permutation (in sample) |
-| `mlp` | smooth curves, interactions | small size, dropout, early stopping, 3-seed average, baseline floor | input gradients |
+| `mlp` | smooth curves, interactions | dropout, early stopping, 3-seed average, baseline floor (a big network of about 1.08 million weights, continued from one retraining to the next; it may hold cash and a SPY short) | input gradients |
 | `mlp_regime` | the above, conditional on market mood | the same, plus an HMM fitted on the past only | input gradients |
 
 All models are also compared on the same **out-of-sample permutation importance** (6.6).
@@ -1011,10 +1059,10 @@ p-value, no Holm adjustment and no verdict.
 `blend` gets the same two comparisons, printed beside the others with raw one-sided p-values, in no family and with no
 verdict: it is part of neither question.
 
-**When the questions were set, said plainly.** The tests were fixed on 2026-11-24, before any run on the real data
+**When the questions were set, said plainly.** The tests were first fixed before any run on the real data
 set, as two tests per model (against `baseline` and against `spy`, where a model answered yes only if both were
 significant). Practice runs on real prices (made-up prices only for companies no longer listed) with made-up company
-reports were then run. **On 2026-11-26, after those practice runs had been run and read**, SPY was made the main
+reports were then run. **After those practice runs had been run and read**, SPY was made the main
 yardstick and the baseline became a second judged question. That choice was made knowing the practice results. No run
 on the real company reports had been made. Like any question written in 2026 it was written by people who know how the
 race years went, and the reports say so.
@@ -1252,7 +1300,7 @@ yardsticks).
 
 | Parameter | Value |
 |---|---|
-| Decisions | monthly, at each month-end, from 2016-10-31 |
+| Decisions | monthly, at each month-end trading day, from 2016-10-31 to 2026-09-30; money invested from 2016-11-01 to 2026-10-30 |
 | Starting capital | USD 1,000,000 |
 | Portfolio | top 20% by score, at least 20 names, equal weights, next-day open |
 | Trading cost | 10 bp one way; sensitivity at 0, 10 and 50 bp |
@@ -1266,7 +1314,7 @@ yardsticks).
 | `linear` | 1 month | 12 months | {Lasso, Ridge} × 20 penalties × {equal, 36-month half-life} | all 80 |
 | `forest` | 3 months | 12 months | depth {3, 5, 8} × leaf {100, 300, 1000} × features {0.33, 0.5} × half-life | 8 of 36 + last winner |
 | `forest_gb` | 3 months | 12 months | rate {0.03, 0.1} × rounds {100, 300} × leaves {15, 31} × leaf {100, 400} × L2 {0, 1} × half-life | 8 of 64 + last winner |
-| `mlp`, `mlp_regime` | 3 months | 12 months | hidden {(32), (64, 32), (128, 64)} × dropout {0.1, 0.3} × rate {0.001, 0.0003} × half-life | 6 of 24 + last winner |
+| `mlp`, `mlp_regime` | 3 months | 12 months | hidden (1024, 1024) × dropout {0.1, 0.3} × rate {0.001, 0.0003} × half-life | 6 of 8 + last winner |
 
 <p align="right"><a href="#contents">↑ Contents</a></p>
 
@@ -1281,7 +1329,8 @@ yardsticks).
 | `models/linear_solvers.py` | Ridge and Lasso solvers (5.2) | `ridge_fit`, `ridge_path`, `lasso_path`, `lasso_alpha_max` |
 | `models/random_forest.py` | `forest` and its interaction maps (5.3) | `ForestRacer`, `interaction_tables`, `null_interactions` |
 | `models/boosted_trees.py` | `forest_gb` (5.4) | `BoostedRacer` |
-| `models/mlp_net.py` | `mlp` (5.5) | `Net`, `train_net`, `stage2_epochs`, `start_floor`, `seed_dispersion`, `MLPRacer` |
+| `models/mlp_net.py` | `mlp` (5.5) | `Net`, `train_net` (with the weights to start from), `stage2_epochs`, `start_floor`, `seed_dispersion`, `MLPRacer` |
+| `models/hedge.py` | the cash and SPY hedge of `mlp` and `mlp_regime` (5.5) | `even_split`, `both_equal_p`, `rule_values`, `mood_now`, `exposure_row` |
 | `models/regime.py` | the hidden Markov model (5.6) | `fit_hmm`, `filtered_stress_prob`, `fit_stress`, `hmm_diagnostics` |
 | `models/mlp_regime.py` | `mlp_regime` (5.6) | `MLPRegimeRacer` |
 | `arena.py` | `blend` and the arena's statistics (5.7, 6) | `make_blend`, `survivorship_gap`, `ff_alphas`, `diff_row`, `ewc_bound`, `too_short`, `adjust`, `regime_pairs`, `importance_comparison`, `break_even_rows`, `compounded_break_even`, `monthly_rf`, `arena_sharpe`, `run_arena` |
@@ -1309,6 +1358,9 @@ every one of them out.
 | Rank IC | the rank correlation, within one month, between the stocks' scores and their next-month returns |
 | One-standard-error rule | among settings within one standard error of the best score, take the simplest |
 | Seed | the starting point of a model's random numbers |
+| Warm start | starting a retraining from the weights of the last one and going on learning with the months that have become known since |
+| Hedge | selling SPY short against part of the stock holdings so that the account moves less with the market |
+| Net short | holding less in stocks than has been sold short |
 | Yardstick | a simple strategy the models are compared with |
 | Alpha | the part of a return that known factors do not explain |
 | p-value | how surprising the result would be if there were no real difference |
