@@ -10,6 +10,7 @@ from models.regime import fit_stress, hmm_diagnostics
 
 UNKNOWN = 0.5
 LABEL_AGREEMENT = 0.9
+NO_NUMBER = "the mood model gave no number, so the mood input was 0.5 (\"don't know\")"
 
 
 def _ym(month: int) -> str:
@@ -35,7 +36,19 @@ class MLPRegimeRacer(MLPRacer):
             cache[2][key[0]] = self._note_hmm(use, key[0], params, p[months <= key[0]])
         lookup = cache[1][key[0]]
         s = np.array([lookup.get(int(m), np.nan) for m in np.asarray(month)], dtype=float)
+        if not np.isfinite(s).all():
+            self._warn_no_number(cache[2][key[0]], key[0], month, lookup)
         return np.where(np.isfinite(s), s, UNKNOWN).astype(np.float32)
+
+    def _warn_no_number(self, entry: dict, fit_through: int, month: np.ndarray, lookup: dict) -> None:
+        if not any(int(m) in lookup and not np.isfinite(lookup[int(m)]) for m in np.asarray(month)):
+            return
+        flags = list(entry.get("flags") or [])
+        if NO_NUMBER in flags:
+            return
+        entry["flags"], entry["stuck"] = [*flags, NO_NUMBER], True
+        print(f"mlp_regime {_ym(int(fit_through))}: the market-mood model gave no number this month; its mood input "
+              f"is 0.5 (\"don't know\"), as for the hedge", flush=True)
 
     def _note_hmm(self, use: str, fit_through: int, params, p_window: np.ndarray) -> dict:
         try:

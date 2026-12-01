@@ -832,7 +832,9 @@ def leaderboard_row(a: SimpleNamespace, n: str, kind: str, card: dict) -> dict:
             "annual_one_way_turnover": card["annual_one_way_turnover"],
             "share_months_beat_spy": card["share_months_beat_spy"],
             "information_ratio": card["information_ratio"], "beta_vs_spy": card["beta_vs_spy"],
-            "worst_month": card["worst_month"], "return_2020": card["return_2020"],
+            "worst_month": card["worst_month"],
+            "worst_month_date": card["worst_month_date"],
+            "return_2020": card["return_2020"],
             "return_2022": card["return_2022"], "vs_baseline_mean": card["vs_baseline_mean"],
             "vs_baseline_p": card["vs_baseline_p"], "vs_classic4_mean": t4["mean"], "vs_classic4_p": t4["p"],
             "financial_share_picks": fs.get("picks"), "financial_share_universe": fs.get("universe")}

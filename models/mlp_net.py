@@ -250,8 +250,10 @@ class MLPRacer(FactorModel):
                 net.eval()
                 (gx,) = torch.autograd.grad(net(X).sum(), X)
                 g += gx.abs().mean(0).numpy()
+        P = X.detach().numpy().astype(np.float64)
+        spread = np.where(np.ptp(P, axis=0) == 0, 0.0, P.std(axis=0)) if len(P) else np.zeros(X.shape[1])
         names = list(FEATURES) + [f"extra_{k}" for k in range(X.shape[1] - len(FEATURES))]
-        return dict(zip(names, (g / len(self.nets)).tolist()))
+        return dict(zip(names, (g / len(self.nets) * spread).tolist()))
 
     def snapshot(self):
         return {**self.params, "val_ic_curve": [float(c) for c in self.curves],
