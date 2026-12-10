@@ -291,17 +291,94 @@ not part of this repository, so the code does not run on its own.
 
 ## References
 
-- Gu, S., B. Kelly and D. Xiu (2020). Empirical asset pricing via machine learning. *Review of Financial Studies*
-  33(5). [publisher](https://doi.org/10.1093/rfs/hhaa009) · [free](https://dachxiu.chicagobooth.edu/download/ML.pdf)
-- Müller, U. K. (2014). HAC corrections for strongly autocorrelated time series. *Journal of Business & Economic
-  Statistics* 32(3). [publisher](https://doi.org/10.1080/07350015.2014.931238) · [free](https://www.princeton.edu/~umueller/HACtest.pdf)
-- Lazarus, E., D. J. Lewis, J. H. Stock and M. W. Watson (2018). HAR inference: recommendations for practice.
-  *Journal of Business & Economic Statistics* 36(4). [publisher](https://doi.org/10.1080/07350015.2018.1506926) · [free draft](https://discovery.ucl.ac.uk/10160486/1/har_JBES_v8.pdf)
-- Holm, S. (1979). A simple sequentially rejective multiple test procedure. *Scandinavian Journal of Statistics*
-  6(2). [publisher](https://www.jstor.org/stable/4615733)
-- Sharpe, W. F. (1994). The Sharpe ratio. *Journal of Portfolio Management* 21(1).
-  [publisher](https://doi.org/10.3905/jpm.1994.409501) · [free](https://web.stanford.edu/~wfsharpe/art/sr/sr.htm)
-- Hamilton, J. D. (1989). A new approach to the economic analysis of nonstationary time series and the business
-  cycle. *Econometrica* 57(2). [publisher](https://doi.org/10.2307/1912559)
-- Brown, S. J., W. Goetzmann, R. G. Ibbotson and S. A. Ross (1992). Survivorship bias in performance studies.
-  *Review of Financial Studies* 5(4). [publisher](https://doi.org/10.1093/rfs/5.4.553)
+Links go to the publisher's official version, which may be behind a paywall.
+
+1. Bailey, D. H. and M. López de Prado, 2014. The deflated Sharpe ratio: correcting for selection bias, backtest
+   overfitting and non-normality. *Journal of Portfolio Management*, volume 40, issue 5.
+   [publisher](https://doi.org/10.3905/jpm.2014.40.5.094)
+2. Banz, R. W., 1981. The relationship between return and market value of common stocks. *Journal of Financial
+   Economics*, volume 9, issue 1. [publisher](https://doi.org/10.1016/0304-405X%2881%2990018-0)
+3. Basu, S., 1977. Investment performance of common stocks in relation to their price-earnings ratios. *Journal of
+   Finance*, volume 32, issue 3. [publisher](https://doi.org/10.1111/j.1540-6261.1977.tb01979.x)
+4. Bergstra, J. and Y. Bengio, 2012. Random search for hyper-parameter optimization. *Journal of Machine Learning
+   Research*, volume 13. [publisher](https://www.jmlr.org/papers/volume13/bergstra12a/bergstra12a.pdf)
+5. Boudoukh, J., R. Michaely, M. Richardson and M. R. Roberts, 2007. On the importance of measuring payout yield.
+   *Journal of Finance*, volume 62, issue 2. [publisher](https://doi.org/10.1111/j.1540-6261.2007.01226.x)
+6. Breiman, L., 2001. Random forests. *Machine Learning*, volume 45, issue 1.
+   [publisher](https://doi.org/10.1023/A:1010933404324)
+7. Breiman, L., J. H. Friedman, R. A. Olshen and C. J. Stone, 1984. *Classification and Regression Trees*.
+   Wadsworth. [publisher](https://doi.org/10.1201/9781315139470)
+8. Brown, S. J., W. Goetzmann, R. G. Ibbotson and S. A. Ross, 1992. Survivorship bias in performance studies.
+   *Review of Financial Studies*, volume 5, issue 4. [publisher](https://doi.org/10.1093/rfs/5.4.553)
+9. Carhart, M. M., 1997. On persistence in mutual fund performance. *Journal of Finance*, volume 52, issue 1.
+   [publisher](https://doi.org/10.1111/j.1540-6261.1997.tb03808.x)
+10. Cooper, M. J., H. Gulen and M. J. Schill, 2008. Asset growth and the cross-section of stock returns. *Journal of
+    Finance*, volume 63, issue 4. [publisher](https://doi.org/10.1111/j.1540-6261.2008.01370.x)
+11. Datar, V. T., N. Y. Naik and R. Radcliffe, 1998. Liquidity and stock returns: an alternative test. *Journal of
+    Financial Markets*, volume 1, issue 2. [publisher](https://doi.org/10.1016/S1386-4181%2897%2900004-9)
+12. Elfwing, S., E. Uchibe and K. Doya, 2018. Sigmoid-weighted linear units for neural network function
+    approximation in reinforcement learning. *Neural Networks*, volume 107.
+    [publisher](https://doi.org/10.1016/j.neunet.2017.12.012)
+13. Fama, E. F. and K. R. French, 1992. The cross-section of expected stock returns. *Journal of Finance*,
+    volume 47, issue 2. [publisher](https://doi.org/10.1111/j.1540-6261.1992.tb04398.x)
+14. Fama, E. F. and K. R. French, 1993. Common risk factors in the returns on stocks and bonds. *Journal of
+    Financial Economics*, volume 33, issue 1. [publisher](https://doi.org/10.1016/0304-405X%2893%2990023-5)
+15. Fama, E. F. and K. R. French, 2015. A five-factor asset pricing model. *Journal of Financial Economics*,
+    volume 116, issue 1. [publisher](https://doi.org/10.1016/j.jfineco.2014.10.010)
+16. Frazzini, A. and L. H. Pedersen, 2014. Betting against beta. *Journal of Financial Economics*, volume 111,
+    issue 1. [publisher](https://doi.org/10.1016/j.jfineco.2013.10.005)
+17. Friedman, J. H., 2001. Greedy function approximation: a gradient boosting machine. *Annals of Statistics*,
+    volume 29, issue 5. [publisher](https://doi.org/10.1214/aos/1013203451)
+18. Grinold, R. C. and R. N. Kahn, 2000. *Active Portfolio Management*, 2nd edition. McGraw-Hill.
+19. Grundy, B. D. and J. S. Martin, 2001. Understanding the nature of the risks and the source of the rewards to
+    momentum investing. *Review of Financial Studies*, volume 14, issue 1.
+    [publisher](https://doi.org/10.1093/rfs/14.1.29)
+20. Gu, S., B. Kelly and D. Xiu, 2020. Empirical asset pricing via machine learning. *Review of Financial Studies*,
+    volume 33, issue 5. [publisher](https://doi.org/10.1093/rfs/hhaa009)
+21. Hamilton, J. D., 1989. A new approach to the economic analysis of nonstationary time series and the business
+    cycle. *Econometrica*, volume 57, issue 2. [publisher](https://doi.org/10.2307/1912559)
+22. Harvey, C. R., Y. Liu and H. Zhu, 2016. … and the cross-section of expected returns. *Review of Financial
+    Studies*, volume 29, issue 1. [publisher](https://doi.org/10.1093/rfs/hhv059)
+23. Hoerl, A. E. and R. W. Kennard, 1970. Ridge regression: biased estimation for nonorthogonal problems.
+    *Technometrics*, volume 12, issue 1. [publisher](https://doi.org/10.1080/00401706.1970.10488634)
+24. Holm, S., 1979. A simple sequentially rejective multiple test procedure. *Scandinavian Journal of Statistics*,
+    volume 6, issue 2. [publisher](https://www.jstor.org/stable/4615733)
+25. Jegadeesh, N., 1990. Evidence of predictable behavior of security returns. *Journal of Finance*, volume 45,
+    issue 3. [publisher](https://doi.org/10.1111/j.1540-6261.1990.tb05110.x)
+26. Jegadeesh, N. and S. Titman, 1993. Returns to buying winners and selling losers. *Journal of Finance*,
+    volume 48, issue 1. [publisher](https://doi.org/10.1111/j.1540-6261.1993.tb04702.x)
+27. Ke, G. et al., 2017. LightGBM: a highly efficient gradient boosting decision tree. *Advances in Neural
+    Information Processing Systems*, volume 30.
+    [publisher](https://proceedings.neurips.cc/paper_files/paper/2017/file/6449f44a102fde848669bdd9eb6b76fa-Paper.pdf)
+28. Kingma, D. P. and J. Ba, 2015. Adam: a method for stochastic optimization. *ICLR 2015*.
+29. Lazarus, E., D. J. Lewis, J. H. Stock and M. W. Watson, 2018. HAR inference: recommendations for practice.
+    *Journal of Business & Economic Statistics*, volume 36, issue 4.
+    [publisher](https://doi.org/10.1080/07350015.2018.1506926)
+30. Ledoit, O. and M. Wolf, 2008. Robust performance hypothesis testing with the Sharpe ratio. *Journal of
+    Empirical Finance*, volume 15, issue 5. [publisher](https://doi.org/10.1016/j.jempfin.2008.03.002)
+31. Lo, A. W., 2002. The statistics of Sharpe ratios. *Financial Analysts Journal*, volume 58, issue 4.
+    [publisher](https://doi.org/10.2469/faj.v58.n4.2453)
+32. López de Prado, M., 2018. *Advances in Financial Machine Learning*. Wiley.
+33. Müller, U. K., 2014. HAC corrections for strongly autocorrelated time series. *Journal of Business & Economic
+    Statistics*, volume 32, issue 3. [publisher](https://doi.org/10.1080/07350015.2014.931238)
+34. Newey, W. K. and K. D. West, 1987. A simple, positive semi-definite, heteroskedasticity and autocorrelation
+    consistent covariance matrix. *Econometrica*, volume 55, issue 3. [publisher](https://doi.org/10.2307/1913610)
+35. Novy-Marx, R., 2013. The other side of value: the gross profitability premium. *Journal of Financial
+    Economics*, volume 108, issue 1. [publisher](https://doi.org/10.1016/j.jfineco.2013.01.003)
+36. Novy-Marx, R. and M. Velikov, 2016. A taxonomy of anomalies and their trading costs. *Review of Financial
+    Studies*, volume 29, issue 1. [publisher](https://doi.org/10.1093/rfs/hhv063)
+37. Politis, D. N. and J. P. Romano, 1992. A circular block-resampling procedure for stationary data. In
+    *Exploring the Limits of Bootstrap*, edited by R. LePage and L. Billard. Wiley.
+38. Sharpe, W. F., 1966. Mutual fund performance. *Journal of Business*, volume 39, issue 1.
+    [publisher](https://doi.org/10.1086/294846)
+39. Sharpe, W. F., 1994. The Sharpe ratio. *Journal of Portfolio Management*, volume 21, issue 1.
+    [publisher](https://doi.org/10.3905/jpm.1994.409501)
+40. Sortino, F. A. and L. N. Price, 1994. Performance measurement in a downside risk framework. *Journal of
+    Investing*, volume 3, issue 3. [publisher](https://doi.org/10.3905/joi.3.3.59)
+41. Srivastava, N., G. Hinton, A. Krizhevsky, I. Sutskever and R. Salakhutdinov, 2014. Dropout: a simple way to
+    prevent neural networks from overfitting. *Journal of Machine Learning Research*, volume 15.
+    [publisher](https://www.jmlr.org/papers/volume15/srivastava14a/srivastava14a.pdf)
+42. Tibshirani, R., 1996. Regression shrinkage and selection via the lasso. *Journal of the Royal Statistical
+    Society B*, volume 58, issue 1. [publisher](https://doi.org/10.1111/j.2517-6161.1996.tb02080.x)
+43. Welch, B. L., 1951. On the comparison of several mean values: an alternative approach. *Biometrika*,
+    volume 38, issues 3 and 4. [publisher](https://doi.org/10.1093/biomet/38.3-4.330)
