@@ -105,11 +105,65 @@ SEC company filings, the history of S&P 500 membership, factor returns from the 
 | Plain neural network | `mlp` | two hidden layers of 1,024 units, with a cash and SPY-short hedge |
 | Regime neural network | `mlp_regime` | the plain network plus a market-stress probability as a 26th input, with the same hedge |
 
-**The hedge.** A two-state hidden Markov model fitted on SPY's past monthly returns estimates the probability
-$`p`$ that the market is stressed. Both networks then hold part of the account in cash and sell SPY short, so that
-their net market exposure is $`1 - p`$. They are never net short or leveraged.
+### How the models were trained
 
-### The five formulas
+Every learning model follows the same walk-forward routine, like a trader working in real time:
+
+- **What it learns.** The inputs are the 25 feature ranks. The target is the stock's rank of next-month total return
+  among that month's members, centred to run from −0.5 to 0.5, so that every month counts equally.
+- **Only the past.** At decision month $`t`$ a model trains on months up to $`t-1`$, whose next-month returns are
+  already known. The training window grows by one month each month.
+- **Refit and retune.** The linear model refits every month and the others every 3 months. Every 12 months each
+  model chooses its settings again.
+- **Choosing settings.** Candidate settings are drawn at random from a grid, and last year's winner is always added.
+  Each candidate is scored on up to three time-ordered validation folds, each the 12 months after a one-month gap,
+  with at least 36 training months before it. The score is the mean monthly rank IC: the correlation between the
+  ranks of a model's scores and the ranks of next month's returns. The linear model takes the best candidate; the
+  trees and networks take the simplest one within one standard error of the best.
+- **Recency.** A model can weight all past months equally or give recent months more weight (a 36-month half-life).
+  This is one of the settings it chooses.
+- **Shared start.** Until its first own fit, every model holds the baseline portfolio.
+
+How each model is built:
+
+- **Baseline** (`models/baseline_composite.py`). No training: the average of the 25 direction-adjusted ranks
+  (Equation 1).
+- **Linear model** (`models/linear_lasso_ridge.py`, `models/linear_solvers.py`; NumPy and SciPy). A weighted sum of
+  the standardized ranks. Ridge shrinks every weight toward zero and is solved directly; Lasso also sets some weights
+  to exactly zero and is solved by coordinate descent along a path of penalties.
+- **Random forest** (`models/random_forest.py`; scikit-learn `RandomForestRegressor`). Each tree grows on a random
+  half-size sample of the training rows, and the score is the average of the trees. Candidates are compared with
+  100 trees; the final model grows 300.
+- **Gradient boosted trees** (`models/boosted_trees.py`; scikit-learn `HistGradientBoostingRegressor`). Small trees
+  are added one after another, each fitted to what is still wrong and shrunk by a learning rate and an L2 penalty.
+  Early stopping is off, because its random validation split would mix past and future months.
+- **Plain neural network** (`models/mlp_net.py`; PyTorch). Two hidden layers of 1,024 SiLU units with dropout
+  (1,077,249 weights), trained with Adam on batches of 1,024 rows to minimize the recency-weighted squared error
+  against the target. Early stopping on the 12 most recent months sets how long to train; three copies with
+  different random seeds are then trained on all months and averaged. Each refit continues from the last weights
+  (warm start). If at a retune the network's validation rank IC trails the baseline's by more than one paired
+  standard error, it holds the baseline for that year.
+- **Regime neural network** (`models/mlp_regime.py`, `models/regime.py`). The same network with a 26th input
+  (1,078,273 weights): the stress probability $`p`$ from a two-state Gaussian hidden Markov model, fitted by
+  Baum–Welch on SPY's monthly returns up to the decision month only. In plain words, it guesses from recent returns
+  whether the market is calm or stressed.
+
+**The hedge** (`models/hedge.py`, both networks). Each month a network puts a share $`\sqrt{1-p}`$ of the account
+into its picks and sells SPY short against a share $`1-\sqrt{1-p}`$ of those holdings, keeping the rest in cash at
+the Treasury-bill rate. Its net market exposure is then $`1-p`$. It is never net short or leveraged, the short is at
+most 25% of the account, and borrowing SPY costs 0.25% a year. If the stress model's fit looks broken or gives no
+number, $`p = 0.5`$. The plain network uses $`p`$ only for the hedge; the regime network also feeds it to the network.
+
+| Model | Refit | Settings searched at each yearly retune | Candidates tried |
+|---|---|---|---|
+| Linear model | every month | {Lasso, Ridge} × 20 penalties × recency | all 80 |
+| Random forest | every 3 months | depth {3, 5, 8} × min leaf {100, 300, 1000} × features per split {0.33, 0.5} × recency | 8 of 36, plus last winner |
+| Gradient boosted trees | every 3 months | learning rate {0.03, 0.1} × rounds {100, 300} × leaves {15, 31} × min leaf {100, 400} × L2 {0, 1} × recency | 8 of 64, plus last winner |
+| Both neural networks | every 3 months | dropout {0.1, 0.3} × learning rate {0.001, 0.0003} × recency | 6 of 8, plus last winner |
+
+Min leaf is the smallest number of training rows (stock-months) in a tree leaf. Recency is equal weighting or a 36-month half-life.
+
+### Main formulas
 
 **(1) Baseline score.** The score of stock $`i`$ is the average of its 25 feature ranks:
 
@@ -134,11 +188,11 @@ $`C_t`$ is the trading cost as a share of the account.
 **(3) Paired monthly test.**
 
 ```math
-d_m = R^{\text{model}}_m - R^{\text{SPY}}_m, \qquad t = \frac{\bar{d}}{\operatorname{se}(\bar{d})}
+d_m = R^{\text{model}}_m - R^{\text{SPY}}_m, \qquad t = \frac{\bar{d}}{\mathrm{se}(\bar{d})}
 ```
 
 Subtracting SPY's return each month cancels the market moves both share. $`\bar{d}`$ is the mean monthly
-difference and $`\operatorname{se}(\bar{d})`$ its equal weighted cosine (EWC) standard error, which stays reliable
+difference and $`\mathrm{se}(\bar{d})`$ its equal weighted cosine (EWC) standard error, which stays reliable
 when good and bad months come in streaks. $`t`$ is read against a $`t`$ distribution with 9 degrees of freedom, and
 the test is one-sided: does the model beat its yardstick? The Holm adjustment across the five racers keeps the
 chance of any false win at 5% or less. The same test compares each racer with the baseline.
@@ -146,7 +200,7 @@ chance of any false win at 5% or less. The same test compares each racer with th
 **(4) Sharpe ratio.**
 
 ```math
-\mathrm{SR} = \frac{\operatorname{mean}(R - r_f)}{\operatorname{sd}(R - r_f)}\sqrt{12}
+\mathrm{SR} = \frac{\mathrm{mean}(R - r_f)}{\mathrm{sd}(R - r_f)}\sqrt{12}
 ```
 
 $`R`$ is the monthly return and $`r_f`$ the 13-week Treasury-bill return. Monthly returns are annualized with
